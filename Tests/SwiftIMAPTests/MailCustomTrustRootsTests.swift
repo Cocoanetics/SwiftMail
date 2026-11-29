@@ -86,7 +86,7 @@ struct MailCustomTrustRootsHandshakeTests {
 
     @Test("A server certificate issued by a trusted private CA is accepted")
     func trustedPrivateCAIsAccepted() throws {
-        let roots = try MailCertificate.certificates(pemEncoded: TLSTestCertificates.caPEM)
+        let roots = try MailCertificate.fromPEMBytes(Array(TLSTestCertificates.caPEM.utf8))
         let error = try handshakeError(
             serverCertificatePEM: TLSTestCertificates.leafPEM,
             serverKeyPEM: TLSTestCertificates.leafKeyPEM,
@@ -100,7 +100,7 @@ struct MailCustomTrustRootsHandshakeTests {
     /// certificate. Without it, "accepted" could also mean "nothing was checked".
     @Test("A server certificate issued by an untrusted CA is rejected")
     func untrustedCAIsRejected() throws {
-        let roots = try MailCertificate.certificates(pemEncoded: TLSTestCertificates.unrelatedCAPEM)
+        let roots = try MailCertificate.fromPEMBytes(Array(TLSTestCertificates.unrelatedCAPEM.utf8))
         let error = try handshakeError(
             serverCertificatePEM: TLSTestCertificates.leafPEM,
             serverKeyPEM: TLSTestCertificates.leafKeyPEM,
@@ -114,7 +114,7 @@ struct MailCustomTrustRootsHandshakeTests {
     /// hostname check.
     @Test("A trusted certificate for a different hostname is rejected")
     func hostnameIsStillVerified() throws {
-        let roots = try MailCertificate.certificates(pemEncoded: TLSTestCertificates.caPEM)
+        let roots = try MailCertificate.fromPEMBytes(Array(TLSTestCertificates.caPEM.utf8))
         let error = try handshakeError(
             serverCertificatePEM: TLSTestCertificates.leafPEM,
             serverKeyPEM: TLSTestCertificates.leafKeyPEM,
@@ -126,7 +126,7 @@ struct MailCustomTrustRootsHandshakeTests {
 
     @Test("A self-signed server certificate is accepted when it is the trusted root")
     func pinnedSelfSignedCertificateIsAccepted() throws {
-        let roots = try MailCertificate.certificates(pemEncoded: TLSTestCertificates.selfSignedPEM)
+        let roots = try MailCertificate.fromPEMBytes(Array(TLSTestCertificates.selfSignedPEM.utf8))
         let error = try handshakeError(
             serverCertificatePEM: TLSTestCertificates.selfSignedPEM,
             serverKeyPEM: TLSTestCertificates.selfSignedKeyPEM,
@@ -138,7 +138,7 @@ struct MailCustomTrustRootsHandshakeTests {
 
     @Test("A self-signed server certificate is rejected when another root is trusted")
     func unpinnedSelfSignedCertificateIsRejected() throws {
-        let roots = try MailCertificate.certificates(pemEncoded: TLSTestCertificates.caPEM)
+        let roots = try MailCertificate.fromPEMBytes(Array(TLSTestCertificates.caPEM.utf8))
         let error = try handshakeError(
             serverCertificatePEM: TLSTestCertificates.selfSignedPEM,
             serverKeyPEM: TLSTestCertificates.selfSignedKeyPEM,
@@ -165,7 +165,7 @@ struct MailCustomTrustRootsConfigurationTests {
 
     @Test("Without system roots, only the given roots are trusted")
     func customRootsOnly() throws {
-        let roots = try MailCertificate.certificates(pemEncoded: TLSTestCertificates.caPEM)
+        let roots = try MailCertificate.fromPEMBytes(Array(TLSTestCertificates.caPEM.utf8))
         let configuration = MailTLSConfiguration.makeClientConfiguration(
             certificateVerificationPolicy: .customRoots(roots, includeSystemRoots: false),
             minimumTLSVersion: .tlsv12
@@ -177,7 +177,7 @@ struct MailCustomTrustRootsConfigurationTests {
 
     @Test("With system roots, the given roots are added to the defaults")
     func customRootsAndSystemRoots() throws {
-        let roots = try MailCertificate.certificates(pemEncoded: TLSTestCertificates.caPEM)
+        let roots = try MailCertificate.fromPEMBytes(Array(TLSTestCertificates.caPEM.utf8))
         let configuration = MailTLSConfiguration.makeClientConfiguration(
             certificateVerificationPolicy: .customRoots(roots, includeSystemRoots: true),
             minimumTLSVersion: .tlsv12
@@ -198,8 +198,8 @@ struct MailCustomTrustRootsConfigurationTests {
 
     @Test("Policies compare by their roots and the system-roots choice")
     func policyEquality() throws {
-        let trusted = try MailCertificate.certificates(pemEncoded: TLSTestCertificates.caPEM)
-        let other = try MailCertificate.certificates(pemEncoded: TLSTestCertificates.unrelatedCAPEM)
+        let trusted = try MailCertificate.fromPEMBytes(Array(TLSTestCertificates.caPEM.utf8))
+        let other = try MailCertificate.fromPEMBytes(Array(TLSTestCertificates.unrelatedCAPEM.utf8))
         #expect(
             MailCertificateVerificationPolicy.customRoots(trusted, includeSystemRoots: false)
                 == .customRoots(trusted, includeSystemRoots: false)
@@ -218,49 +218,94 @@ struct MailCustomTrustRootsConfigurationTests {
 @Suite("MailCertificate")
 struct MailCertificateTests {
 
-    @Test("A PEM document yields every certificate it holds, in order")
-    func pemBundle() throws {
-        let bundle = TLSTestCertificates.caPEM + "\n" + TLSTestCertificates.unrelatedCAPEM + "\n"
-        let certificates = try MailCertificate.certificates(pemEncoded: bundle)
-        #expect(certificates.count == 2)
-        #expect(try certificates[0] == MailCertificate.certificates(pemEncoded: TLSTestCertificates.caPEM)[0])
-        #expect(try certificates[1] == MailCertificate.certificates(pemEncoded: TLSTestCertificates.unrelatedCAPEM)[0])
+    private static func pem(_ document: String) throws -> [MailCertificate] {
+        try MailCertificate.fromPEMBytes(Array(document.utf8))
     }
 
-    @Test("PEM text and PEM bytes give the same certificates")
-    func pemDataMatchesString() throws {
-        let fromString = try MailCertificate.certificates(pemEncoded: TLSTestCertificates.caPEM)
-        let fromData = try MailCertificate.certificates(pemEncoded: Data(TLSTestCertificates.caPEM.utf8))
-        #expect(fromString == fromData)
+    /// Writes bytes to a new temporary file, runs `body` with its path, then removes it.
+    private static func withTemporaryFile<T>(_ bytes: [UInt8], _ body: (String) throws -> T) throws -> T {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("swiftmail-certificate-\(UUID().uuidString)")
+        try Data(bytes).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        return try body(url.path)
+    }
+
+    @Test("A PEM buffer yields every certificate it holds, in order")
+    func pemBundle() throws {
+        let bundle = TLSTestCertificates.caPEM + "\n" + TLSTestCertificates.unrelatedCAPEM + "\n"
+        let certificates = try Self.pem(bundle)
+        #expect(certificates.count == 2)
+        #expect(try certificates[0] == Self.pem(TLSTestCertificates.caPEM)[0])
+        #expect(try certificates[1] == Self.pem(TLSTestCertificates.unrelatedCAPEM)[0])
+    }
+
+    @Test("init(bytes:format:) reads the first certificate of a PEM buffer")
+    func pemInitializerReadsFirstCertificate() throws {
+        let bundle = TLSTestCertificates.caPEM + "\n" + TLSTestCertificates.unrelatedCAPEM + "\n"
+        let certificate = try MailCertificate(bytes: Array(bundle.utf8), format: .pem)
+        #expect(try certificate == Self.pem(TLSTestCertificates.caPEM)[0])
     }
 
     @Test("DER and PEM encodings of one certificate are equal")
     func derMatchesPEM() throws {
         let der = try #require(Data(base64Encoded: TLSTestCertificates.caDERBase64))
-        let fromDER = try MailCertificate(derEncoded: der)
-        let fromPEM = try MailCertificate.certificates(pemEncoded: TLSTestCertificates.caPEM)
-        #expect([fromDER] == fromPEM)
+        let fromDER = try MailCertificate(bytes: Array(der), format: .der)
+        #expect(try [fromDER] == Self.pem(TLSTestCertificates.caPEM))
     }
 
-    @Test("Bytes that are not DER are rejected")
-    func invalidDER() {
-        #expect(throws: MailCertificateError.invalidDER) {
-            try MailCertificate(derEncoded: Data("not a certificate".utf8))
+    @Test("A PEM file yields the same certificates as its bytes")
+    func pemFile() throws {
+        let bundle = TLSTestCertificates.caPEM + "\n" + TLSTestCertificates.unrelatedCAPEM + "\n"
+        let fromFile = try Self.withTemporaryFile(Array(bundle.utf8)) { try MailCertificate.fromPEMFile($0) }
+        #expect(try fromFile == Self.pem(bundle))
+    }
+
+    @Test("A DER file yields the same certificate as its bytes")
+    func derFile() throws {
+        let der = try #require(Data(base64Encoded: TLSTestCertificates.caDERBase64))
+        let fromFile = try Self.withTemporaryFile(Array(der)) { try MailCertificate.fromDERFile($0) }
+        #expect(try fromFile == MailCertificate(bytes: Array(der), format: .der))
+    }
+
+    @Test("Bytes that are not a certificate in the given format are rejected")
+    func invalidBytes() throws {
+        let der = try #require(Data(base64Encoded: TLSTestCertificates.caDERBase64))
+        #expect(throws: MailCertificateError.failedToLoadCertificate) {
+            try MailCertificate(bytes: Array("not a certificate".utf8), format: .der)
         }
-        #expect(throws: MailCertificateError.invalidDER) {
-            try MailCertificate(derEncoded: Data())
+        #expect(throws: MailCertificateError.failedToLoadCertificate) {
+            try MailCertificate(bytes: [], format: .der)
+        }
+        #expect(throws: MailCertificateError.failedToLoadCertificate) {
+            try MailCertificate(bytes: Array(der), format: .pem)
+        }
+        #expect(throws: MailCertificateError.failedToLoadCertificate) {
+            try MailCertificate(bytes: Array(TLSTestCertificates.caPEM.utf8), format: .der)
         }
     }
 
-    @Test("A PEM document without a certificate is rejected", arguments: [
+    @Test("A PEM buffer without a certificate is rejected", arguments: [
         "",
         "not a certificate",
         "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
         TLSTestCertificates.leafKeyPEM
     ])
     func invalidPEM(_ document: String) {
-        #expect(throws: MailCertificateError.invalidPEM) {
-            try MailCertificate.certificates(pemEncoded: document)
+        #expect(throws: MailCertificateError.failedToLoadCertificate) {
+            try Self.pem(document)
+        }
+    }
+
+    @Test("A missing file is rejected")
+    func missingFile() {
+        let path = FileManager.default.temporaryDirectory
+            .appendingPathComponent("swiftmail-missing-\(UUID().uuidString)").path
+        #expect(throws: MailCertificateError.failedToLoadCertificate) {
+            try MailCertificate.fromPEMFile(path)
+        }
+        #expect(throws: MailCertificateError.failedToLoadCertificate) {
+            try MailCertificate.fromDERFile(path)
         }
     }
 }

@@ -1,4 +1,3 @@
-import Foundation
 import NIOSSL
 
 /// An X.509 certificate a TLS connection may trust as a root.
@@ -7,12 +6,12 @@ import NIOSSL
 /// verify a server whose certificate chains to a private certificate authority, or that presents
 /// a self-signed certificate, without turning verification off.
 ///
-/// A value is created from the certificate's encoded bytes and is validated on creation, so a
-/// malformed certificate is reported where it is loaded and not later, when a connection is
-/// attempted.
+/// A value is created from the certificate's encoded bytes or from a file and is validated on
+/// creation, so a malformed certificate is reported where it is loaded and not later, when a
+/// connection is attempted.
 ///
 /// ```swift
-/// let roots = try MailCertificate.certificates(pemEncoded: Data(contentsOf: caFileURL))
+/// let roots = try MailCertificate.fromPEMFile("/etc/ssl/private-ca.pem")
 /// let server = IMAPServer(
 ///     host: "mail.internal.example",
 ///     port: 993,
@@ -20,73 +19,105 @@ import NIOSSL
 /// )
 /// ```
 public struct MailCertificate: Sendable, Hashable {
+    /// The encodings a certificate can be read from.
+    public enum SerializationFormat: Sendable, Hashable {
+        /// Base64 text between `-----BEGIN CERTIFICATE-----` and `-----END CERTIFICATE-----`.
+        case pem
+
+        /// The binary encoding.
+        case der
+
+        var nioFormat: NIOSSLSerializationFormats {
+            switch self {
+                case .pem: return .pem
+                case .der: return .der
+            }
+        }
+    }
+
     let nioCertificate: NIOSSLCertificate
 
-    /// Creates a certificate from its DER encoding.
+    /// Creates a certificate from a buffer of bytes in either PEM or DER format.
     ///
-    /// - Parameter derEncoded: The DER bytes of exactly one certificate.
-    /// - Throws: ``MailCertificateError/invalidDER`` if the bytes are not a DER-encoded certificate.
-    public init(derEncoded: Data) throws {
+    /// With ``SerializationFormat/pem`` this reads the first certificate only. Use
+    /// ``fromPEMBytes(_:)`` to read every certificate in a PEM document.
+    ///
+    /// - Parameters:
+    ///   - bytes: The raw bytes containing the certificate.
+    ///   - format: The format to use to parse the bytes.
+    /// - Throws: ``MailCertificateError/failedToLoadCertificate`` if the bytes do not hold a
+    ///   certificate in that format.
+    public init(bytes: [UInt8], format: SerializationFormat) throws {
         do {
-            nioCertificate = try NIOSSLCertificate(bytes: Array(derEncoded), format: .der)
+            nioCertificate = try NIOSSLCertificate(bytes: bytes, format: format.nioFormat)
         } catch {
-            throw MailCertificateError.invalidDER
+            throw MailCertificateError.failedToLoadCertificate
         }
     }
 
-    /// Reads every certificate in a PEM document.
+    /// Creates an array of certificates from a buffer of bytes in PEM format.
     ///
-    /// A PEM file can hold several certificates, for example a root and its intermediates, so
-    /// this returns all of them in the order they appear.
+    /// A PEM document can hold several certificates, for example a root and its intermediates,
+    /// so this returns all of them in the order they appear.
     ///
-    /// - Parameter pemEncoded: The bytes of a PEM document holding one or more
-    ///   `-----BEGIN CERTIFICATE-----` blocks.
+    /// - Parameter bytes: The PEM buffer to read certificates from.
     /// - Returns: The certificates, never empty.
-    /// - Throws: ``MailCertificateError/invalidPEM`` if the document cannot be parsed or holds
-    ///   no certificate.
-    public static func certificates(pemEncoded: Data) throws -> [MailCertificate] {
-        let certificates: [NIOSSLCertificate]
-        do {
-            certificates = try NIOSSLCertificate.fromPEMBytes(Array(pemEncoded))
-        } catch {
-            throw MailCertificateError.invalidPEM
-        }
-        guard !certificates.isEmpty else {
-            throw MailCertificateError.invalidPEM
-        }
-        return certificates.map(MailCertificate.init(nioCertificate:))
+    /// - Throws: ``MailCertificateError/failedToLoadCertificate`` if the buffer cannot be parsed
+    ///   or holds no certificate.
+    public static func fromPEMBytes(_ bytes: [UInt8]) throws -> [MailCertificate] {
+        try wrap { try NIOSSLCertificate.fromPEMBytes(bytes) }
     }
 
-    /// Reads every certificate in a PEM document given as text.
+    /// Creates an array of certificates from a file at a given path in PEM format.
     ///
-    /// - Parameter pemEncoded: A PEM document holding one or more
-    ///   `-----BEGIN CERTIFICATE-----` blocks.
+    /// - Parameter path: The PEM file to read certificates from.
     /// - Returns: The certificates, never empty.
-    /// - Throws: ``MailCertificateError/invalidPEM`` if the document cannot be parsed or holds
-    ///   no certificate.
-    public static func certificates(pemEncoded: String) throws -> [MailCertificate] {
-        try certificates(pemEncoded: Data(pemEncoded.utf8))
+    /// - Throws: ``MailCertificateError/failedToLoadCertificate`` if the file cannot be read or
+    ///   parsed, or holds no certificate.
+    public static func fromPEMFile(_ path: String) throws -> [MailCertificate] {
+        try wrap { try NIOSSLCertificate.fromPEMFile(path) }
+    }
+
+    /// Creates a certificate from a DER file at a given path.
+    ///
+    /// - Parameter path: The path to the file to load the certificate from.
+    /// - Throws: ``MailCertificateError/failedToLoadCertificate`` if the file cannot be read or
+    ///   is not a DER-encoded certificate.
+    public static func fromDERFile(_ path: String) throws -> MailCertificate {
+        do {
+            return MailCertificate(nioCertificate: try NIOSSLCertificate.fromDERFile(path))
+        } catch {
+            throw MailCertificateError.failedToLoadCertificate
+        }
     }
 
     private init(nioCertificate: NIOSSLCertificate) {
         self.nioCertificate = nioCertificate
     }
+
+    private static func wrap(_ load: () throws -> [NIOSSLCertificate]) throws -> [MailCertificate] {
+        let certificates: [NIOSSLCertificate]
+        do {
+            certificates = try load()
+        } catch {
+            throw MailCertificateError.failedToLoadCertificate
+        }
+        guard !certificates.isEmpty else {
+            throw MailCertificateError.failedToLoadCertificate
+        }
+        return certificates.map(MailCertificate.init(nioCertificate:))
+    }
 }
 
-/// Why certificate bytes could not be turned into a ``MailCertificate``.
+/// Why a ``MailCertificate`` could not be created.
 public enum MailCertificateError: Error, Sendable, Equatable, CustomStringConvertible {
-    /// The bytes are not the DER encoding of a certificate.
-    case invalidDER
-
-    /// The PEM document could not be parsed, or holds no certificate.
-    case invalidPEM
+    /// The bytes or the file could not be read as a certificate in the requested format.
+    case failedToLoadCertificate
 
     public var description: String {
         switch self {
-            case .invalidDER:
-                return "The data is not a DER-encoded X.509 certificate."
-            case .invalidPEM:
-                return "The data is not a PEM document containing at least one X.509 certificate."
+            case .failedToLoadCertificate:
+                return "The data could not be loaded as an X.509 certificate in the requested format."
         }
     }
 }
