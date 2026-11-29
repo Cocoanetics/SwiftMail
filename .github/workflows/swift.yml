@@ -103,8 +103,20 @@ jobs:
         run: |
           swift --version
           swift --version 2>&1 | grep -q "Swift version 6\.4" || { echo "::error::Expected Swift 6.4"; exit 1; }
+      # gdb only lets the watchdog below print backtraces when a test run hangs,
+      # and procps is already in the image. An unreachable Ubuntu mirror must
+      # therefore not fail the job: bound each attempt, retry once, then go on
+      # without gdb. A hung run is still killed; it just lacks backtraces.
       - name: Install gdb and procps (for the test watchdog)
-        run: apt-get update && apt-get install -y gdb procps
+        run: |
+          for attempt in 1 2; do
+            if timeout 120 sh -c 'apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 update && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 install -y gdb procps'; then
+              exit 0
+            fi
+            echo "Attempt $attempt to install gdb failed."
+            sleep 10
+          done
+          echo "::warning::Could not install gdb (package mirror unreachable?). Continuing; a hung test run will be killed without thread backtraces."
       - name: Build (Linux)
         run: swift build --build-tests -v
       # Same watchdog as build-macos, with gdb standing in for sample(1): a
