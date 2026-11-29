@@ -579,7 +579,8 @@ final class SMTPTestServer {
                 // Half-close and wait for the client to hang up, so unread
                 // client bytes never turn the close into a reset that could
                 // discard the answer before the client reads it.
-                shutdown(fileDescriptor, SHUT_WR)
+                // Glibc imports SHUT_WR as Int; Darwin imports it as Int32.
+                shutdown(fileDescriptor, Int32(SHUT_WR))
                 while read(fileDescriptor, readBuf, 65536) > 0 {}
                 return .closeConnection
         }
