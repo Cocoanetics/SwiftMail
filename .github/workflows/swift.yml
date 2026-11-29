@@ -104,7 +104,18 @@ jobs:
           swift --version
           swift --version 2>&1 | grep -q "Swift version 6\.4" || { echo "::error::Expected Swift 6.4"; exit 1; }
       - name: Install gdb and procps (for the test watchdog)
-        run: apt-get update && apt-get install -y gdb procps
+        run: |
+          for attempt in 1 2 3; do
+            if apt-get -o Acquire::Retries=3 update && apt-get -o Acquire::Retries=3 install -y gdb procps; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::warning::Could not install gdb and procps; watchdog backtraces may be unavailable"
+            else
+              echo "Retrying watchdog tool installation in 10 seconds (attempt $attempt failed)"
+              sleep 10
+            fi
+          done
       - name: Build (Linux)
         run: swift build --build-tests -v
       # Same watchdog as build-macos, with gdb standing in for sample(1): a
@@ -117,11 +128,17 @@ jobs:
           (
             sleep 360 >/dev/null 2>&1
             echo "::error::Test run still running after 6 minutes - dumping thread backtraces"
-            for pid in $(pgrep -f 'swiftpm-testing|SwiftMailPackageTests'); do
-              echo "=== backtraces of PID $pid ($(ps -o comm= -p $pid)) ==="
-              gdb -p "$pid" -batch -ex 'thread apply all bt' 2>&1 | tail -200 || true
-            done
-            pkill -9 -f 'swiftpm-testing|SwiftMailPackageTests' 2>/dev/null || true
+            if command -v gdb >/dev/null 2>&1 && command -v pgrep >/dev/null 2>&1 && command -v ps >/dev/null 2>&1; then
+              for pid in $(pgrep -f 'swiftpm-testing|SwiftMailPackageTests' || true); do
+                echo "=== backtraces of PID $pid ($(ps -o comm= -p $pid)) ==="
+                gdb -p "$pid" -batch -ex 'thread apply all bt' 2>&1 | tail -200 || true
+              done
+            else
+              echo "::warning::Watchdog backtraces are unavailable: gdb or procps is missing"
+            fi
+            if command -v pkill >/dev/null 2>&1; then
+              pkill -9 -f 'swiftpm-testing|SwiftMailPackageTests' 2>/dev/null || true
+            fi
             kill -9 "$TEST_PID" 2>/dev/null || true
           ) &
           WATCHDOG_PID=$!
