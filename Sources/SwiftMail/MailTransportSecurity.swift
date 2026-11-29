@@ -26,6 +26,25 @@ public enum MailCertificateVerificationPolicy: Sendable, Equatable {
     /// Use only when the caller has explicitly chosen to trust an endpoint that presents a
     /// self-signed or otherwise locally untrusted certificate.
     case noVerification
+
+    /// Validate the server certificate against the given roots and the requested hostname.
+    ///
+    /// Use this for a server whose certificate is issued by a private certificate authority, or
+    /// that presents a self-signed certificate. Unlike ``noVerification``, the chain and the
+    /// hostname are still checked, so only a server holding a certificate that leads to one of
+    /// these roots, issued for the host being connected to, is accepted.
+    ///
+    /// Each root should be a certificate authority's certificate or a self-signed server
+    /// certificate. A server certificate that was issued by a certificate authority is not
+    /// reliably accepted as a root on its own; pass the issuing authority's certificate.
+    ///
+    /// - Parameters:
+    ///   - roots: The certificates to trust as roots.
+    ///   - includeSystemRoots: `true` trusts these roots in addition to the system's trusted
+    ///     roots. `false` trusts only these roots, so a certificate issued by a public
+    ///     certificate authority is rejected. With `false` and no roots, nothing is trusted and
+    ///     every connection fails.
+    case customRoots([MailCertificate], includeSystemRoots: Bool)
 }
 
 /// The lowest TLS protocol version a connection is allowed to negotiate.
@@ -77,6 +96,15 @@ enum MailTLSConfiguration {
                 configuration.trustRoots = .default
             case .noVerification:
                 configuration.certificateVerification = .none
+            case .customRoots(let roots, let includeSystemRoots):
+                let certificates = roots.map(\.nioCertificate)
+                configuration.certificateVerification = .fullVerification
+                if includeSystemRoots {
+                    configuration.trustRoots = .default
+                    configuration.additionalTrustRoots = [.certificates(certificates)]
+                } else {
+                    configuration.trustRoots = .certificates(certificates)
+                }
         }
         return configuration
     }
