@@ -39,6 +39,18 @@ struct PartialFetchTests {
             == "P002 FETCH 42 (BODY.PEEK[2.1]<0.4>)\r\n")
     }
 
+    @Test("Raw message range encodes BODY.PEEK[]<offset.count> on the wire")
+    func rawMessageWireFormat() async throws {
+        let channel = try await NIOAsyncTestingChannel.withIMAPClientHandler()
+        let command = FetchRawMessageCommand(identifier: UID(42), range: 1_048_576...1_572_863)
+        try await channel.writeAndFlush(IMAPClientHandler.OutboundIn.part(
+            CommandStreamPart.tagged(command.toTaggedCommand(tag: "P001"))
+        ))
+        var outbound = try #require(await channel.readOutbound(as: ByteBuffer.self))
+        #expect(outbound.readString(length: outbound.readableBytes)
+            == "P001 UID FETCH 42 (BODY.PEEK[]<1048576.524288>)\r\n")
+    }
+
     @Test("Invalid ranges fail before connecting")
     func invalidRanges() async {
         let server = IMAPServer(host: "127.0.0.1", port: 9, useTLS: false)
@@ -53,6 +65,9 @@ struct PartialFetchTests {
                 _ = try await server.fetchPart(
                     section: Section([1]), of: UID(1), offset: offset, count: count
                 )
+            }
+            await #expect(throws: PartialFetchError.invalidRange) {
+                _ = try await server.fetchRawMessage(identifier: UID(1), offset: offset, count: count)
             }
         }
     }
@@ -249,3 +264,94 @@ struct PartialFetchTests {
     }
     #endif
 }
+
+#if os(macOS)
+extension PartialFetchTests {
+    @Test("Joined raw message ranges equal the whole raw message")
+    func rawMessageRanges() async throws {
+        let fixture = try makeFixture(body: Data([0x61, 0xE9, 0x62, 0xFF, 0x0D, 0x0A, 0x63]))
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let testServer = try IMAPTestServer(maildirURL: fixture.maildir)
+        try testServer.start()
+
+        try await testServer.run {
+            let server = try await connectedServer(testServer)
+            let whole = try await server.fetchRawMessage(identifier: UID(1))
+            let chunkSize = 64
+            var assembled = Data()
+            while true {
+                let chunk = try await server.fetchRawMessage(
+                    identifier: UID(1), offset: assembled.count, count: chunkSize
+                )
+                assembled.append(chunk)
+                if chunk.count < chunkSize { break }
+            }
+            let pastEnd = try await server.fetchRawMessage(
+                identifier: UID(1), offset: whole.count + 10, count: chunkSize
+            )
+            let bySequence = try await server.fetchRawMessage(
+                identifier: SwiftMail.SequenceNumber(1), offset: 2, count: 5, timeoutSeconds: 5
+            )
+
+            #expect(!whole.isEmpty)
+            #expect(assembled == whole)
+            #expect(pastEnd.isEmpty)
+            #expect(bySequence == whole.subdata(in: 2..<7))
+            #expect(testServer.commandLog.contains { $0.contains("BODY.PEEK[]<0.64>") })
+            #expect(testServer.commandLog.contains { $0.contains("BODY.PEEK[]<64.64>") })
+            await #expect(throws: IMAPError.self) {
+                _ = try await server.fetchRawMessage(identifier: UID(1), offset: 0, count: 4, timeoutSeconds: 0)
+            }
+            try await server.disconnect()
+        }
+    }
+
+    @Test("Raw message ranges with a wrong origin are rejected")
+    func rawMessageRangeWrongOffset() async throws {
+        let fixture = try makeFixture(body: Data("small body".utf8))
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let testServer = try IMAPTestServer(partialFetchBehavior: .wrongOffset, maildirURL: fixture.maildir)
+        try testServer.start()
+
+        try await testServer.run {
+            let server = try await connectedServer(testServer)
+            await #expect(throws: PartialFetchError.invalidResponse(
+                "section or partial origin did not match request"
+            )) {
+                _ = try await server.fetchRawMessage(identifier: UID(1), offset: 3, count: 4)
+            }
+            try? await server.disconnect()
+        }
+    }
+
+    @Test("Named connections fetch part and raw message ranges")
+    func namedConnectionRanges() async throws {
+        let body = Data("named connection body".utf8)
+        let fixture = try makeFixture(body: body)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let testServer = try IMAPTestServer(maildirURL: fixture.maildir)
+        try testServer.start()
+
+        try await testServer.run {
+            let server = try await connectedServer(testServer)
+            let named = try await server.connection(named: "ranges")
+            _ = try await named.selectMailbox("INBOX")
+
+            let whole = try await named.fetchRawMessage(identifier: UID(1))
+            let head = try await named.fetchRawMessage(identifier: UID(1), offset: 0, count: 10)
+            let tail = try await named.fetchRawMessage(identifier: UID(1), offset: 10, count: whole.count)
+            let part = try await named.fetchPart(section: Section([1]), of: UID(1), offset: 6, count: 10)
+
+            #expect(head + tail == whole)
+            #expect(part == body.subdata(in: 6..<16))
+            await #expect(throws: PartialFetchError.invalidRange) {
+                _ = try await named.fetchRawMessage(identifier: UID(1), offset: -1, count: 1)
+            }
+            await #expect(throws: PartialFetchError.invalidRange) {
+                _ = try await named.fetchPart(section: Section([1]), of: UID(1), offset: 0, count: 0)
+            }
+            try await server.disconnect()
+        }
+    }
+}
+#endif

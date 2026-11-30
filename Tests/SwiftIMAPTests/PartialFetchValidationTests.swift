@@ -325,6 +325,30 @@ extension PartialFetchValidationTests {
         #expect(try await promise.futureResult.get() == Data("data".utf8))
     }
 
+    @Test("Raw message ranges must echo the complete-message section")
+    func rawMessageSection() async throws {
+        let result = try await rawMessageCommandResult(
+            matchingStart() + bodyResponses(section: .complete)
+        ).get()
+        #expect(result == Data("data".utf8))
+
+        await #expect(throws: PartialFetchError.invalidResponse(
+            "section or partial origin did not match request"
+        )) {
+            _ = try await rawMessageCommandResult(
+                matchingStart() + bodyResponses(section: SectionSpecifier(part: .init([1])))
+            ).get()
+        }
+    }
+
+    private func rawMessageCommandResult(_ responses: [FetchResponse]) async -> Result<Data, Error> {
+        let loop = EmbeddedEventLoop()
+        let promise = loop.makePromise(of: Data.self)
+        let handler = FetchRawMessageCommand(identifier: UID(1), range: 0...3)
+            .makeHandler(commandTag: "P001", promise: promise)
+        return await result(of: handler, on: loop, promise: promise, responses: responses)
+    }
+
     private func partialCommandResult<T: SwiftMail.MessageIdentifier>(
         identifier: T,
         responses: [FetchResponse]
@@ -337,6 +361,15 @@ extension PartialFetchValidationTests {
             range: 0...3
         )
         let handler = command.makeHandler(commandTag: "P001", promise: promise)
+        return await result(of: handler, on: loop, promise: promise, responses: responses)
+    }
+
+    private func result(
+        of handler: FetchPartHandler,
+        on loop: EmbeddedEventLoop,
+        promise: EventLoopPromise<Data>,
+        responses: [FetchResponse]
+    ) async -> Result<Data, Error> {
         for response in responses { _ = handler.processResponse(.fetch(response)) }
         _ = handler.processResponse(.tagged(TaggedResponse(
             tag: "P001",

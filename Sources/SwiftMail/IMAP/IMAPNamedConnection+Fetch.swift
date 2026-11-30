@@ -27,6 +27,20 @@ extension IMAPNamedConnection {
         return try await executeCommand(command)
     }
 
+    /// Fetch a validated byte range of a message part without setting `\Seen`
+    /// (`BODY.PEEK[section]<offset.count>`), as in
+    /// ``IMAPServer/fetchPart(section:of:offset:count:)``.
+    /// Returned bytes remain transfer-encoded; callers should join chunks before decoding.
+    public func fetchPart<T: MessageIdentifier>(
+        section: Section,
+        of identifier: T,
+        offset: Int,
+        count: Int
+    ) async throws -> Data {
+        let range = try PartialFetchRequest.byteRange(offset: offset, count: count)
+        return try await executeCommand(FetchMessagePartCommand(identifier: identifier, section: section, range: range))
+    }
+
     /// Fetch multiple body parts in a pipelined burst (RFC 3501 §5.5).
     /// Sends all FETCH commands without awaiting individual responses.
     /// Significantly faster than sequential fetchPart calls (~3-5x for body fetching).
@@ -60,6 +74,22 @@ extension IMAPNamedConnection {
     /// arrive within `timeoutSeconds` (10 when `nil`).
     public func fetchRawMessage<T: MessageIdentifier>(identifier: T, timeoutSeconds: Int? = nil) async throws -> Data {
         let command = FetchRawMessageCommand(identifier: identifier, timeoutSeconds: timeoutSeconds)
+        return try await executeCommand(command)
+    }
+
+    /// Fetch a validated byte range of the complete raw message without setting `\Seen`
+    /// (`BODY.PEEK[]<offset.count>`), as in
+    /// ``IMAPServer/fetchRawMessage(identifier:offset:count:timeoutSeconds:)``: the range has to
+    /// arrive within `timeoutSeconds` (10 when `nil`). A result shorter than `count`, or empty,
+    /// means the end of the message has been reached.
+    public func fetchRawMessage<T: MessageIdentifier>(
+        identifier: T,
+        offset: Int,
+        count: Int,
+        timeoutSeconds: Int? = nil
+    ) async throws -> Data {
+        let range = try PartialFetchRequest.byteRange(offset: offset, count: count)
+        let command = FetchRawMessageCommand(identifier: identifier, timeoutSeconds: timeoutSeconds, range: range)
         return try await executeCommand(command)
     }
 

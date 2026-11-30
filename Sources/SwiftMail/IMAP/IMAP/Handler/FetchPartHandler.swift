@@ -11,6 +11,15 @@ enum PartialFetchIdentifier: Sendable {
     case sequenceNumber(UInt32)
     case latestUID
     case latestSequenceNumber
+
+    /// The identity a partial FETCH response must carry for `identifier`.
+    init<T: MessageIdentifier>(_ identifier: T) {
+        if T.self == UID.self {
+            self = identifier == T.latest ? .latestUID : .uid(identifier.value)
+        } else {
+            self = identifier == T.latest ? .latestSequenceNumber : .sequenceNumber(identifier.value)
+        }
+    }
 }
 
 struct PartialFetchRequest: Sendable {
@@ -18,6 +27,38 @@ struct PartialFetchRequest: Sendable {
     let section: SectionSpecifier
     let offset: Int
     let count: Int
+
+    /// The wire range `<offset.count>` for a partial FETCH.
+    /// - Throws: `PartialFetchError.invalidRange` unless `offset >= 0`, `count > 0`
+    ///   and the last requested byte fits in `UInt32`.
+    static func byteRange(offset: Int, count: Int) throws -> ClosedRange<UInt32> {
+        guard offset >= 0, count > 0,
+              let start = UInt32(exactly: offset),
+              UInt32(exactly: count) != nil,
+              let countMinusOne = UInt32(exactly: count - 1) else {
+            throw PartialFetchError.invalidRange
+        }
+        let end = start.addingReportingOverflow(countMinusOne)
+        guard !end.overflow else { throw PartialFetchError.invalidRange }
+        return start...end.partialValue
+    }
+
+    init(identifier: PartialFetchIdentifier, section: SectionSpecifier, offset: Int, count: Int) {
+        self.identifier = identifier
+        self.section = section
+        self.offset = offset
+        self.count = count
+    }
+
+    /// The request for `range` of `section` in the message named by `identifier`.
+    init<T: MessageIdentifier>(identifier: T, section: SectionSpecifier, range: ClosedRange<UInt32>) {
+        self.init(
+            identifier: PartialFetchIdentifier(identifier),
+            section: section,
+            offset: Int(range.lowerBound),
+            count: range.count
+        )
+    }
 }
 
 /// Handler for full and validated partial IMAP FETCH PART commands.
