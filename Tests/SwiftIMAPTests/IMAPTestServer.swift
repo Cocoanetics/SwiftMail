@@ -1290,11 +1290,14 @@ final class IMAPTestServer: @unchecked Sendable {
             if let request = partialRequest, request.section == "1" {
                 fetchItems.append(partialBodyFetchItem(request, body: msg.body))
             }
+            if let request = partialRequest, request.section.isEmpty {
+                fetchItems.append(partialBodyFetchItem(request, body: msg.raw))
+            }
             if partialRequest == nil,
                itemsStr.contains("BODY.PEEK[1]") || itemsStr.contains("BODY[1]") {
                 fetchItems.append(Self.literal("BODY[1]", msg.body))
             }
-            if itemsStr.contains("BODY[]") || itemsStr.contains("BODY.PEEK[]") {
+            if partialRequest == nil, itemsStr.contains("BODY[]") || itemsStr.contains("BODY.PEEK[]") {
                 fetchItems.append(Self.literal("BODY[]", msg.raw))
             }
             if itemsStr.contains("BODY[HEADER]") || itemsStr.contains("BODY.PEEK[HEADER]") {
@@ -1365,7 +1368,7 @@ final class IMAPTestServer: @unchecked Sendable {
     }
 
     private func parsePartialBodyRequest(_ items: String) -> PartialBodyRequest? {
-        let pattern = #"BODY(?:\.PEEK)?\[([0-9]+(?:\.[0-9]+)*)\]<([0-9]+)\.([0-9]+)>"#
+        let pattern = #"BODY(?:\.PEEK)?\[((?:[0-9]+(?:\.[0-9]+)*)?)\]<([0-9]+)\.([0-9]+)>"#
         guard let regex = try? NSRegularExpression(pattern: pattern),
               let match = regex.firstMatch(in: items, range: NSRange(items.startIndex..., in: items)),
               let sectionRange = Range(match.range(at: 1), in: items),

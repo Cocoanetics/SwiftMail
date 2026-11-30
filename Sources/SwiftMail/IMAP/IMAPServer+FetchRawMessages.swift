@@ -4,6 +4,39 @@ import Foundation
 
 extension IMAPServer {
     /**
+     Fetches a validated byte range of the complete raw message without setting `\\Seen`.
+
+     The wire request is `BODY.PEEK[]<offset.count>`. The response must echo the
+     section `[]` and the requested offset and contain at most `count` bytes. A result
+     shorter than `count`, or empty, means the end of the message has been reached.
+     Joining consecutive ranges gives the same bytes as
+     ``fetchRawMessage(identifier:timeoutSeconds:)``, so a large message can be read
+     with progress after each range and a deadline per range.
+
+     - Parameters:
+       - identifier: The identifier of the message
+       - offset: The first byte to fetch, counted from the start of the message
+       - count: The most bytes to fetch
+       - timeoutSeconds: The deadline in seconds for this range; 10 when `nil`
+     - Returns: Up to `count` bytes of the raw message starting at `offset`
+     - Throws: `PartialFetchError.invalidRange` before sending anything for a negative
+       offset, a count of zero or less, or a range beyond `UInt32`;
+       `PartialFetchError.invalidResponse` if the answer does not match the request;
+       `IMAPError.timeout` if the range does not arrive in time;
+       `IMAPError.invalidArgument` for a timeout of zero or less
+     */
+    public func fetchRawMessage<T: MessageIdentifier>(
+        identifier: T,
+        offset: Int,
+        count: Int,
+        timeoutSeconds: Int? = nil
+    ) async throws -> Data {
+        let range = try PartialFetchRequest.byteRange(offset: offset, count: count)
+        let command = FetchRawMessageCommand(identifier: identifier, timeoutSeconds: timeoutSeconds, range: range)
+        return try await executeCommand(command)
+    }
+
+    /**
      Fetches the complete raw RFC 822 messages for a set of messages as a stream, without setting `\\Seen`.
 
      The wire request is a `FETCH`/`UID FETCH` of `BODY.PEEK[]`, one per chunk of at most

@@ -77,19 +77,8 @@ extension IMAPServer {
         offset: Int,
         count: Int
     ) async throws -> Data {
-        guard offset >= 0, count > 0,
-              let start = UInt32(exactly: offset),
-              UInt32(exactly: count) != nil,
-              let countMinusOne = UInt32(exactly: count - 1) else {
-            throw PartialFetchError.invalidRange
-        }
-        let end = start.addingReportingOverflow(countMinusOne)
-        guard !end.overflow else { throw PartialFetchError.invalidRange }
-        return try await executeCommand(FetchMessagePartCommand(
-            identifier: identifier,
-            section: section,
-            range: start...end.partialValue
-        ))
+        let range = try PartialFetchRequest.byteRange(offset: offset, count: count)
+        return try await executeCommand(FetchMessagePartCommand(identifier: identifier, section: section, range: range))
     }
 
     /**

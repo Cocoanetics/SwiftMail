@@ -130,22 +130,13 @@ struct FetchMessagePartCommand<T: MessageIdentifier>: IMAPTaggedCommand {
         guard let range else {
             return FetchPartHandler(commandTag: commandTag, promise: promise)
         }
-        let expectedIdentifier: PartialFetchIdentifier
-        if T.self == UID.self {
-            expectedIdentifier = identifier == T.latest ? .latestUID : .uid(identifier.value)
-        } else {
-            expectedIdentifier = identifier == T.latest
-                ? .latestSequenceNumber
-                : .sequenceNumber(identifier.value)
-        }
         return FetchPartHandler(
             commandTag: commandTag,
             promise: promise,
             partialRequest: .init(
-                identifier: expectedIdentifier,
+                identifier: identifier,
                 section: SectionSpecifier(part: .init(section.components)),
-                offset: Int(range.lowerBound),
-                count: range.count
+                range: range
             )
         )
     }
@@ -191,13 +182,29 @@ struct FetchRawMessageCommand<T: MessageIdentifier>: IMAPTaggedCommand {
     /// tagged response. The whole message has to arrive within it.
     let timeoutSeconds: Int
 
+    /// Optional byte range of the complete message for a partial fetch.
+    let range: ClosedRange<UInt32>?
+
     /// Initialize a new fetch raw message command
     /// - Parameters:
     ///   - identifier: The message identifier to fetch
     ///   - timeoutSeconds: The deadline for the complete answer; ``defaultTimeoutSeconds`` when `nil`
-    init(identifier: T, timeoutSeconds: Int? = nil) {
+    ///   - range: The byte range to fetch (`BODY.PEEK[]<offset.count>`); the whole message when `nil`
+    init(identifier: T, timeoutSeconds: Int? = nil, range: ClosedRange<UInt32>? = nil) {
         self.identifier = identifier
         self.timeoutSeconds = timeoutSeconds ?? Self.defaultTimeoutSeconds
+        self.range = range
+    }
+
+    func makeHandler(commandTag: String, promise: EventLoopPromise<Data>) -> FetchPartHandler {
+        guard let range else {
+            return FetchPartHandler(commandTag: commandTag, promise: promise)
+        }
+        return FetchPartHandler(
+            commandTag: commandTag,
+            promise: promise,
+            partialRequest: .init(identifier: identifier, section: .complete, range: range)
+        )
     }
 
     func validate() throws {
@@ -212,7 +219,7 @@ struct FetchRawMessageCommand<T: MessageIdentifier>: IMAPTaggedCommand {
     func toTaggedCommand(tag: String) -> TaggedCommand {
         let set = MessageIdentifierSet<T>(identifier)
         let attributes: [FetchAttribute] = [
-            .bodySection(peek: true, SectionSpecifier.complete, nil)
+            .bodySection(peek: true, SectionSpecifier.complete, range)
         ]
 
         if T.self == UID.self {
