@@ -21,6 +21,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/swiftlint"
           curl -fsSL -o "$RUNNER_TEMP/swiftlint.zip" \
             "https://github.com/realm/SwiftLint/releases/download/${version}/swiftlint_linux_amd64.zip"
+          # Official 0.65.1 Linux AMD64 asset digest; update with the version pin.
+          sha256="caeed6f4a679c35539ffaf124f6c4ab4a8416917f7d8796279dc52b74026059d"
+          echo "$sha256  $RUNNER_TEMP/swiftlint.zip" | sha256sum --check --strict
           unzip -oq "$RUNNER_TEMP/swiftlint.zip" swiftlint-static -d "$RUNNER_TEMP/swiftlint"
           mv "$RUNNER_TEMP/swiftlint/swiftlint-static" "$RUNNER_TEMP/swiftlint/swiftlint"
           chmod +x "$RUNNER_TEMP/swiftlint/swiftlint"
