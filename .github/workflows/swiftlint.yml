@@ -5,14 +5,32 @@ on:
     paths:
       - '.github/workflows/swiftlint.yml'
       - '.swiftlint.yml'
+      - '.swiftlint-version'
       - '**/*.swift'
   push:
     branches: [main]
 
 jobs:
   lint:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - run: brew install swiftlint
+      - name: Install SwiftLint
+        run: |
+          version="$(cat .swiftlint-version)"
+          mkdir -p "$RUNNER_TEMP/swiftlint"
+          curl -fsSL -o "$RUNNER_TEMP/swiftlint.zip" \
+            "https://github.com/realm/SwiftLint/releases/download/${version}/swiftlint_linux_amd64.zip"
+          # Official 0.65.1 Linux AMD64 asset digest; update with the version pin.
+          sha256="caeed6f4a679c35539ffaf124f6c4ab4a8416917f7d8796279dc52b74026059d"
+          echo "$sha256  $RUNNER_TEMP/swiftlint.zip" | sha256sum --check --strict
+          unzip -oq "$RUNNER_TEMP/swiftlint.zip" swiftlint-static -d "$RUNNER_TEMP/swiftlint"
+          mv "$RUNNER_TEMP/swiftlint/swiftlint-static" "$RUNNER_TEMP/swiftlint/swiftlint"
+          chmod +x "$RUNNER_TEMP/swiftlint/swiftlint"
+          echo "$RUNNER_TEMP/swiftlint" >> "$GITHUB_PATH"
+          # Without SourceKit, SwiftLint defaults to Swift 5. Use the package's
+          # minimum Swift version so newer syntax rules remain enabled.
+          echo "SWIFTLINT_SWIFT_VERSION=$(sed -n 's/^\/\/ swift-tools-version: *//p' Package.swift)" >> "$GITHUB_ENV"
+      - name: SwiftLint version
+        run: swiftlint version
       - run: swiftlint lint --strict
