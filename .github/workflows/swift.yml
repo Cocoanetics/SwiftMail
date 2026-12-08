@@ -86,6 +86,13 @@ jobs:
         run: xcodebuild -downloadPlatform iOS || true
       - name: Build (iOS)
         run: xcodebuild -scheme SwiftMail -destination 'generic/platform=iOS' build
+      # The library build above never touches the test bundles, so it missed
+      # SwiftMail_SwiftIMAPTests.bundle failing codesign on iOS (#356). Build
+      # the tests for the simulator too; that only needs the iOS SDK, not a
+      # simulator runtime. -skipMacroValidation trusts swift-testing's macros
+      # non-interactively.
+      - name: Build tests (iOS Simulator)
+        run: xcodebuild build-for-testing -scheme SwiftMail-Package -destination 'generic/platform=iOS Simulator' -skipMacroValidation
 
   build-linux:
     runs-on: ubuntu-latest
