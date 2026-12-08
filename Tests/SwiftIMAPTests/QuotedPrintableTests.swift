@@ -19,7 +19,7 @@ struct QuotedPrintableTests {
     // MARK: - Test Resources
 
     func getResourceURL(for name: String, withExtension ext: String) -> URL? {
-        return Bundle.module.url(forResource: name, withExtension: ext, subdirectory: "Resources")
+        return Bundle.module.url(forResource: name, withExtension: ext, subdirectory: "Fixtures")
     }
 
     func loadResourceContent(name: String, withExtension ext: String) throws -> String {
@@ -28,7 +28,7 @@ struct QuotedPrintableTests {
         }
 
         do {
-            return try String(contentsOf: url)
+            return try String(contentsOf: url, encoding: .utf8)
         } catch {
             throw TestFailure("Failed to load resource content: \(error)")
         }

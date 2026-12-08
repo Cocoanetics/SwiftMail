@@ -117,8 +117,11 @@ let package = Package(
                 .product(name: "NIOIMAP", package: "swift-nio-imap"),
                 .product(name: "Logging", package: "swift-log")
             ],
+            // Not "Resources": iOS bundles are shallow, and a top-level
+            // Resources/ folder makes codesign treat the test bundle as a
+            // malformed macOS-style bundle ("bundle format unrecognized").
             resources: [
-                .copy("Resources")
+                .copy("Fixtures")
             ]
         ),
         .testTarget(
