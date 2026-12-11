@@ -1,0 +1,95 @@
+import Foundation
+import NIO
+import NIOEmbedded
+@preconcurrency import NIOIMAP
+@preconcurrency import NIOIMAPCore
+import Testing
+@testable import SwiftMail
+
+/// A STATUS reply's untagged lines carry no tag, so the handler must take the
+/// line that names the mailbox the command asked about, and nothing else.
+@Suite(.serialized, .timeLimit(.minutes(1)))
+struct StatusHandlerMailboxNameTests {
+
+    /// Sends `STATUS <mailbox>` through the command's own handler, feeds `lines`
+    /// and a tagged OK, and returns the handler's result.
+    private func status(asking mailbox: String, replyLines lines: [String]) async throws -> NIOIMAPCore.MailboxStatus {
+        let channel = try await NIOAsyncTestingChannel.withIMAPClientHandler()
+        let command = StatusCommand(mailboxName: mailbox, attributes: [.messageCount, .uidNext, .uidValidity])
+        let promise = channel.eventLoop.makePromise(of: NIOIMAPCore.MailboxStatus.self)
+        let handler = protocolHandler(for: command, tag: "A001", promise: promise)
+        try await channel.pipeline.addHandler(handler)
+
+        let wrapped = IMAPClientHandler.OutboundIn.part(.tagged(command.toTaggedCommand(tag: "A001")))
+        try await channel.writeAndFlush(wrapped)
+        _ = try await channel.readOutbound(as: ByteBuffer.self)
+
+        for line in lines + ["A001 OK STATUS completed"] {
+            var buffer = channel.allocator.buffer(capacity: 64)
+            buffer.writeString(line + "\r\n")
+            try await channel.writeInbound(buffer)
+        }
+        return try await promise.futureResult.get()
+    }
+
+    /// Builds the handler through the `IMAPCommand` requirement, as the command
+    /// executor does, so a `makeHandler` that stopped matching the requirement
+    /// (and left the default, name-blind handler in use) fails these tests.
+    private func protocolHandler<C: IMAPCommand>(
+        for command: C, tag: String, promise: EventLoopPromise<C.ResultType>
+    ) -> C.HandlerType {
+        command.makeHandler(commandTag: tag, promise: promise)
+    }
+
+    @Test
+    func takesTheLineForTheAskedMailbox() async throws {
+        let result = try await status(
+            asking: "Archive", replyLines: ["* STATUS Archive (MESSAGES 7 UIDNEXT 40 UIDVALIDITY 900)"])
+        #expect(result.messageCount == 7)
+        #expect(result.nextUID == 40)
+        #expect(result.uidValidity == 900)
+    }
+
+    /// The defect: the last line won, so another mailbox's line after the asked
+    /// one replaced its values.
+    @Test(arguments: [true, false])
+    func anotherMailboxsLineNeverReplacesTheAskedOne(otherFirst: Bool) async throws {
+        let asked = "* STATUS Archive (MESSAGES 7 UIDNEXT 40 UIDVALIDITY 900)"
+        let other = "* STATUS Sent (MESSAGES 3 UIDNEXT 12 UIDVALIDITY 555)"
+        let result = try await status(asking: "Archive", replyLines: otherFirst ? [other, asked] : [asked, other])
+        #expect(result.messageCount == 7)
+        #expect(result.nextUID == 40)
+        #expect(result.uidValidity == 900)
+    }
+
+    /// A reply with only another mailbox's line, or no line, is not a status of
+    /// the asked mailbox: the command fails instead of returning one.
+    @Test(arguments: [
+        ["* STATUS Sent (MESSAGES 3 UIDNEXT 12 UIDVALIDITY 555)"],
+        [String]()
+    ])
+    func aReplyWithNoLineForTheAskedMailboxFails(lines: [String]) async throws {
+        await #expect(throws: IMAPError.self) {
+            _ = try await status(asking: "Archive", replyLines: lines)
+        }
+    }
+
+    /// INBOX is case-insensitive (RFC 3501 section 5.1): a server may name it
+    /// in another case than the command did.
+    @Test
+    func inboxMatchesInAnyCase() async throws {
+        let result = try await status(
+            asking: "inbox", replyLines: ["* STATUS INBOX (MESSAGES 2 UIDNEXT 9 UIDVALIDITY 77)"])
+        #expect(result.messageCount == 2)
+        #expect(result.uidValidity == 77)
+    }
+
+    /// Other names are compared exactly: a nested folder's line is not its parent's.
+    @Test
+    func aNestedFolderIsNotItsParent() async throws {
+        await #expect(throws: IMAPError.self) {
+            _ = try await status(
+                asking: "Work", replyLines: ["* STATUS Work/Sub (MESSAGES 5 UIDNEXT 20 UIDVALIDITY 31)"])
+        }
+    }
+}
