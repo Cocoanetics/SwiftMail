@@ -11,7 +11,8 @@ import NIOConcurrencyHelpers
 /// unsolicited STATUS, RFC 5465 NOTIFY, or a non-conforming server) can arrive
 /// while this command is in flight. Only the line that names the mailbox this
 /// command asked about is taken, and a reply with no such line fails the command
-/// instead of returning an empty status.
+/// instead of returning an empty status. A handler built without a mailbox takes
+/// any line and, with none, succeeds with an empty status as it always has.
 final class StatusHandler: BaseIMAPCommandHandler<NIOIMAPCore.MailboxStatus>, IMAPCommandHandler, @unchecked Sendable {
     /// The type of result this handler produces
     typealias ResultType = NIOIMAPCore.MailboxStatus
@@ -47,13 +48,17 @@ final class StatusHandler: BaseIMAPCommandHandler<NIOIMAPCore.MailboxStatus>, IM
         // Call super to handle CLIENTBUG warnings
         super.handleTaggedOKResponse(response)
 
-        let status = lock.withLock { mailboxInfo }
-        guard let status else {
-            let name = requestedMailbox.map { String(buffer: ByteBuffer(bytes: $0.bytes)) } ?? "the mailbox"
-            failWithError(IMAPError.commandFailed("STATUS reply had no status line for \(name)"))
+        if let status = lock.withLock({ mailboxInfo }) {
+            succeedWithResult(status)
             return
         }
-        succeedWithResult(status)
+        guard let requestedMailbox else {
+            // Built without a mailbox (the generic initializer): an empty status, as before.
+            succeedWithResult(NIOIMAPCore.MailboxStatus())
+            return
+        }
+        let name = String(buffer: ByteBuffer(bytes: requestedMailbox.bytes))
+        failWithError(IMAPError.commandFailed("STATUS reply had no status line for \(name)"))
     }
 
     /// Handle a tagged error response

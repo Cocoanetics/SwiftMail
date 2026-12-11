@@ -11,13 +11,32 @@ import Testing
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct StatusHandlerMailboxNameTests {
 
-    /// Sends `STATUS <mailbox>` through the command's own handler, feeds `lines`
-    /// and a tagged OK, and returns the handler's result.
-    private func status(asking mailbox: String, replyLines lines: [String]) async throws -> NIOIMAPCore.MailboxStatus {
+    /// Sends `STATUS <mailbox>` through the command's own handler (or, with
+    /// `nameBlind`, a handler built through the generic initializer, which knows no
+    /// mailbox), feeds `lines` and a tagged OK, and returns the handler's result.
+    /// The channel is closed whether the command succeeds or fails.
+    private func status(
+        asking mailbox: String, replyLines lines: [String], nameBlind: Bool = false
+    ) async throws -> NIOIMAPCore.MailboxStatus {
         let channel = try await NIOAsyncTestingChannel.withIMAPClientHandler()
+        do {
+            let result = try await status(on: channel, asking: mailbox, replyLines: lines, nameBlind: nameBlind)
+            try await channel.close()
+            return result
+        } catch {
+            try? await channel.close()
+            throw error
+        }
+    }
+
+    private func status(
+        on channel: NIOAsyncTestingChannel, asking mailbox: String, replyLines lines: [String], nameBlind: Bool
+    ) async throws -> NIOIMAPCore.MailboxStatus {
         let command = StatusCommand(mailboxName: mailbox, attributes: [.messageCount, .uidNext, .uidValidity])
         let promise = channel.eventLoop.makePromise(of: NIOIMAPCore.MailboxStatus.self)
-        let handler = protocolHandler(for: command, tag: "A001", promise: promise)
+        let handler = nameBlind
+            ? StatusHandler(commandTag: "A001", promise: promise)
+            : protocolHandler(for: command, tag: "A001", promise: promise)
         try await channel.pipeline.addHandler(handler)
 
         let wrapped = IMAPClientHandler.OutboundIn.part(.tagged(command.toTaggedCommand(tag: "A001")))
@@ -82,6 +101,17 @@ struct StatusHandlerMailboxNameTests {
             asking: "inbox", replyLines: ["* STATUS INBOX (MESSAGES 2 UIDNEXT 9 UIDVALIDITY 77)"])
         #expect(result.messageCount == 2)
         #expect(result.uidValidity == 77)
+    }
+
+    /// A handler built through the generic initializer knows no mailbox: it takes
+    /// any line, and a reply with none still succeeds with an empty status.
+    @Test
+    func aHandlerWithNoMailboxKeepsTheEmptyStatus() async throws {
+        let empty = try await status(asking: "Archive", replyLines: [], nameBlind: true)
+        #expect(empty == NIOIMAPCore.MailboxStatus())
+        let any = try await status(
+            asking: "Archive", replyLines: ["* STATUS Sent (MESSAGES 3 UIDNEXT 12 UIDVALIDITY 555)"], nameBlind: true)
+        #expect(any.messageCount == 3)
     }
 
     /// Other names are compared exactly: a nested folder's line is not its parent's.
