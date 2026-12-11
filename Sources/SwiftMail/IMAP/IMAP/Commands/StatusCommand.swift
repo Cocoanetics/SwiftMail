@@ -25,10 +25,16 @@ struct StatusCommand: IMAPTaggedCommand {
         }
     }
 
+    func makeHandler(commandTag: String, promise: EventLoopPromise<NIOIMAPCore.MailboxStatus>) -> StatusHandler {
+        StatusHandler(commandTag: commandTag, promise: promise, mailbox: requestedMailbox)
+    }
+
     func toTaggedCommand(tag: String) -> TaggedCommand {
-        return TaggedCommand(tag: tag, command: .status(
-            MailboxName(ByteBuffer(string: mailboxName)),
-            attributes
-        ))
+        return TaggedCommand(tag: tag, command: .status(requestedMailbox, attributes))
+    }
+
+    /// The mailbox name as sent, which the reply's `* STATUS` line must name.
+    private var requestedMailbox: MailboxName {
+        MailboxName(ByteBuffer(string: mailboxName))
     }
 }

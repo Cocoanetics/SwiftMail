@@ -6,20 +6,39 @@ import NIO
 import NIOConcurrencyHelpers
 
 /// Handler for IMAP STATUS command
+///
+/// Untagged `* STATUS` lines carry no tag, so a line for another mailbox (an
+/// unsolicited STATUS, RFC 5465 NOTIFY, or a non-conforming server) can arrive
+/// while this command is in flight. Only the line that names the mailbox this
+/// command asked about is taken, and a reply with no such line fails the command
+/// instead of returning an empty status. A handler built without a mailbox takes
+/// any line and, with none, succeeds with an empty status as it always has.
 final class StatusHandler: BaseIMAPCommandHandler<NIOIMAPCore.MailboxStatus>, IMAPCommandHandler, @unchecked Sendable {
     /// The type of result this handler produces
     typealias ResultType = NIOIMAPCore.MailboxStatus
 
-    /// The mailbox status being built
-    private var mailboxInfo = NIOIMAPCore.MailboxStatus()
+    /// The mailbox the command asked about; nil when the handler was built
+    /// without one, which takes any `* STATUS` line.
+    private let requestedMailbox: MailboxName?
+
+    /// The status of the requested mailbox, once its line has arrived
+    private var mailboxInfo: NIOIMAPCore.MailboxStatus?
 
     /// Initialize a new status handler
     /// - Parameters:
     ///   - commandTag: The tag associated with this command
     ///   - promise: The promise to fulfill when the status completes
-    override init(commandTag: String, promise: EventLoopPromise<NIOIMAPCore.MailboxStatus>) {
-        // Initialize with default values
-        mailboxInfo = NIOIMAPCore.MailboxStatus()
+    override convenience init(commandTag: String, promise: EventLoopPromise<NIOIMAPCore.MailboxStatus>) {
+        self.init(commandTag: commandTag, promise: promise, mailbox: nil)
+    }
+
+    /// Initialize a status handler for one mailbox
+    /// - Parameters:
+    ///   - commandTag: The tag associated with this command
+    ///   - promise: The promise to fulfill when the status completes
+    ///   - mailbox: The mailbox name the STATUS command sent
+    init(commandTag: String, promise: EventLoopPromise<NIOIMAPCore.MailboxStatus>, mailbox: MailboxName?) {
+        self.requestedMailbox = mailbox
         super.init(commandTag: commandTag, promise: promise)
     }
 
@@ -29,8 +48,17 @@ final class StatusHandler: BaseIMAPCommandHandler<NIOIMAPCore.MailboxStatus>, IM
         // Call super to handle CLIENTBUG warnings
         super.handleTaggedOKResponse(response)
 
-        // Succeed with the mailbox info
-        succeedWithResult(mailboxInfo)
+        if let status = lock.withLock({ mailboxInfo }) {
+            succeedWithResult(status)
+            return
+        }
+        guard let requestedMailbox else {
+            // Built without a mailbox (the generic initializer): an empty status, as before.
+            succeedWithResult(NIOIMAPCore.MailboxStatus())
+            return
+        }
+        let name = String(buffer: ByteBuffer(bytes: requestedMailbox.bytes))
+        failWithError(IMAPError.commandFailed("STATUS reply had no status line for \(name)"))
     }
 
     /// Handle a tagged error response
@@ -43,31 +71,16 @@ final class StatusHandler: BaseIMAPCommandHandler<NIOIMAPCore.MailboxStatus>, IM
     /// - Parameter response: The response to process
     /// - Returns: Whether the response was handled by this handler
     override func handleUntaggedResponse(_ response: Response) -> Bool {
-        // Process untagged responses for mailbox information
-        if case .untagged(let untaggedResponse) = response {
-            // Extract mailbox information from untagged responses
-            switch untaggedResponse {
-                case .mailboxData(let mailboxData):
-                    // Extract mailbox information from mailbox data
-                    switch mailboxData {
-                        case .status(_, let statusData):
-                            // The statusData is already a NIOIMAPCore.MailboxStatus
-                            lock.withLock {
-                                mailboxInfo = statusData
-                            }
-
-                        default:
-                            break
-                    }
-
-                default:
-                    break
+        // Take only the line for the requested mailbox. `MailboxName` compares
+        // INBOX case-insensitively (RFC 3501 section 5.1), as the server may.
+        if case .untagged(.mailboxData(.status(let name, let statusData))) = response,
+           requestedMailbox == nil || name == requestedMailbox {
+            lock.withLock {
+                mailboxInfo = statusData
             }
-
-            // We've processed the untagged response, but we're not done yet
-            return false
         }
 
+        // We've processed the untagged response, but we're not done yet
         return false
     }
 }
