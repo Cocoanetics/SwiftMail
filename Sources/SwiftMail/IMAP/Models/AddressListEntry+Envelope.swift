@@ -15,11 +15,11 @@ extension Array where Element == AddressListEntry {
     /// couldn't complete, with no mailbox, a host that isn't a domain, or a
     /// control character, is kept as ``AddressListEntry/invalid(_:)`` text.
     ///
-    /// Groups keep their name and members. RFC 5322 groups hold mailboxes only,
-    /// so a group nested in another, which a server only sends when it passes
-    /// on an invalid header, is kept whole as invalid text rather than reshaped
-    /// into something the header didn't say. So is a group holding an address
-    /// the server couldn't complete.
+    /// Groups keep their name and members. swift-nio-imap never nests groups:
+    /// an inner group marker reaches SwiftMail as a plain address without a
+    /// host, which is kept as invalid text like any other incomplete address.
+    /// A group holding an address the server couldn't complete is kept whole as
+    /// invalid text rather than reshaped into something the header didn't say.
     static func entries(fromEnvelope list: [EmailAddressListElement]) -> [AddressListEntry] {
         list.map(AddressListEntry.entry(fromEnvelope:))
     }
@@ -32,45 +32,19 @@ extension AddressListEntry {
             case .singleAddress(let address):
                 return mailboxEntry(address)
             case .group(let group):
-                guard !group.children.contains(where: \.isGroup) else {
-                    return .invalid(groupText(group))
-                }
-                let members = group.children.map(entry(fromEnvelope:))
+                let members = group.children.map(mailboxEntry)
                 guard let mailboxes = members.map(\.mailboxes).allSingle else {
-                    return .invalid(groupText(group))
+                    return .invalid(groupText(group, members: members))
                 }
                 return .group(name: group.groupName.stringValue.decodeMIMEHeader(), members: mailboxes)
         }
     }
 
-    /// A group as RFC 5322 group text, `name: member, member;`, to keep as
-    /// invalid text, with any nested group written inside its parent. The
-    /// nesting is walked with a stack of its own rather than by recursion, so
-    /// no depth a server sends can exhaust the call stack.
-    private static func groupText(_ group: EmailAddressGroup) -> String {
-        var text = groupOpening(group)
-        var enclosing: [ArraySlice<EmailAddressListElement>] = []
-        var children = group.children[...]
-        var isFirst = true
-        while true {
-            guard let child = children.popFirst() else {
-                text += ";"
-                guard let rest = enclosing.popLast() else { return text }
-                children = rest
-                isFirst = false
-                continue
-            }
-            text += isFirst ? " " : ", "
-            isFirst = false
-            if case .group(let nested) = child {
-                enclosing.append(children)
-                children = nested.children[...]
-                text += groupOpening(nested)
-                isFirst = true
-            } else {
-                text += AddressFormatter.string(for: entry(fromEnvelope: child), form: .display)
-            }
-        }
+    /// A group as RFC 5322 group text, `name: member, member;`, to keep as invalid text.
+    private static func groupText(_ group: EmailAddressGroup, members: [AddressListEntry]) -> String {
+        let memberText = members.map { AddressFormatter.string(for: $0, form: .display) }
+        let opening = groupOpening(group)
+        return memberText.isEmpty ? opening + ";" : opening + " " + memberText.joined(separator: ", ") + ";"
     }
 
     private static func groupOpening(_ group: EmailAddressGroup) -> String {
@@ -95,15 +69,6 @@ extension AddressListEntry {
         var scanner = AddressScanner(host)
         guard let domain = try? scanner.readDomain() else { return false }
         return scanner.isAtEnd && domain.text == host
-    }
-}
-
-private extension EmailAddressListElement {
-    var isGroup: Bool {
-        if case .group = self {
-            return true
-        }
-        return false
     }
 }
 

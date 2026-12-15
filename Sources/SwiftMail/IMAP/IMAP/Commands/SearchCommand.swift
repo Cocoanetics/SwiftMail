@@ -72,6 +72,11 @@ struct SearchCommand<T: MessageIdentifier>: IMAPTaggedCommand, Sendable {
         guard !useSort || !sortCriteria.isEmpty else {
             throw IMAPError.invalidArgument("Sort criteria cannot be empty when SORT is enabled")
         }
+        guard !useSort || CharacterSetName(sortCharset) != nil else {
+            throw IMAPError.invalidArgument(
+                "Sort charset \(String(reflecting: sortCharset)) is not a valid IMAP charset"
+            )
+        }
         for criterion in criteria { try criterion.validate() }
     }
 
@@ -94,6 +99,9 @@ struct SearchCommand<T: MessageIdentifier>: IMAPTaggedCommand, Sendable {
 
         let key = SearchKey.and(nioCriteria)
         let charset = SearchCriteria.searchCharset(for: criteria)
+        guard let sortCharset = CharacterSetName(self.sortCharset) else {
+            preconditionFailure("validate() rejects a sortCharset that is not a valid IMAP charset")
+        }
 
         if useSort {
             if T.self == UID.self {

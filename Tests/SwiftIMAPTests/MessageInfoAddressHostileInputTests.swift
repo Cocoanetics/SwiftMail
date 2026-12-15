@@ -1,6 +1,6 @@
 // MessageInfoAddressHostileInputTests.swift
-// Address data a server or a caller got wrong: nested groups at any depth, and control
-// characters, are kept as invalid, never reshaped into an address the source didn't name.
+// Address data a server or a caller got wrong: nested groups, incomplete group members and
+// control characters are kept as invalid, never reshaped into an address the source didn't name.
 
 import Foundation
 import NIO
@@ -9,19 +9,6 @@ import Testing
 @testable import SwiftMail
 
 // MARK: - Hostile sources
-
-/// An ENVELOPE group nested 100,000 levels deep. It is kept alive for the whole
-/// run: swift-nio-imap releases its nested groups recursively, which overflows a
-/// 512 KiB thread stack at about 1,300 levels (apple/swift-nio-imap#859), so only
-/// a structure that is never released can show that SwiftMail itself doesn't recurse.
-private let deeplyNestedGroup: EmailAddressListElement = {
-    var element = EmailAddressListElement.singleAddress(envelopeAddress(nil, "a"))
-    for level in 0..<100_000 {
-        let group = EmailAddressGroup(groupName: ByteBuffer(string: "G\(level)"), sourceRoot: nil, children: [element])
-        element = .group(group)
-    }
-    return element
-}()
 
 private func envelopeAddress(
     _ name: String?, _ mailbox: String, host: String = "example.com"
@@ -33,24 +20,38 @@ private func envelopeAddress(
 }
 
 extension MessageInfoAddressTests {
-    @Test("A group nested in another is kept as invalid text, at any depth and without recursion")
-    func nestedEnvelopeGroups() {
-        let deep = [AddressListEntry].entries(fromEnvelope: [deeplyNestedGroup])
-        guard case .invalid(let text) = deep.first else {
-            Issue.record("a nested group was not kept as invalid text")
-            return
-        }
-        #expect(text.hasPrefix("G99999: G99998: G99997:"))
-        #expect(text.hasSuffix(" a@example.com" + String(repeating: ";", count: 100_000)))
-
-        let sub = EmailAddressGroup(groupName: ByteBuffer(string: "Sub"), sourceRoot: nil, children: [
-            .singleAddress(envelopeAddress(nil, "y")), .singleAddress(envelopeAddress(nil, "z"))
+    @Test("A group nested in another names only the addresses the server sent, never its markers")
+    func nestedEnvelopeGroups() async throws {
+        // `Team: x, Sub: y, z;, w;` as ENVELOPE group markers. swift-nio-imap never nests
+        // groups: the outer start marker it can't close comes through as a plain address
+        // without a host, and the stray end marker after `w` carries nothing.
+        let envelope = "(NIL \"Hi\" ((\"Anna\" NIL \"anna\" \"example.com\")) NIL NIL "
+            + "((NIL NIL \"Team\" NIL)(NIL NIL \"x\" \"example.com\")"
+            + "(NIL NIL \"Sub\" NIL)(NIL NIL \"y\" \"example.com\")(NIL NIL \"z\" \"example.com\")(NIL NIL NIL NIL)"
+            + "(NIL NIL \"w\" \"example.com\")(NIL NIL NIL NIL)) NIL NIL NIL \"<m@example.com>\")"
+        let infos = try await AddressFieldIntegrationTests.executeFetch([
+            "* 1 FETCH (UID 1 ENVELOPE \(envelope))\r\n",
+            "A001 OK FETCH completed\r\n"
         ])
+        let entries = try #require(infos.first).toAddresses
+        #expect(entries == [
+            .invalid("Team@"),
+            .mailbox(.init(address: "x@example.com")),
+            .group(name: "Sub", members: [.init(address: "y@example.com"), .init(address: "z@example.com")]),
+            .mailbox(.init(address: "w@example.com"))
+        ])
+        #expect(entries.mailboxes.map(\.address) == [
+            "x@example.com", "y@example.com", "z@example.com", "w@example.com"
+        ])
+    }
+
+    @Test("A group holding an address the server couldn't complete is kept whole as invalid text")
+    func envelopeGroupWithIncompleteMember() {
         let team = EmailAddressGroup(groupName: ByteBuffer(string: "Team"), sourceRoot: nil, children: [
-            .singleAddress(envelopeAddress(nil, "x")), .group(sub), .singleAddress(envelopeAddress(nil, "w"))
+            envelopeAddress(nil, "x"), envelopeAddress("Broken", "y", host: "not a host")
         ])
         let entries = [AddressListEntry].entries(fromEnvelope: [.group(team)])
-        #expect(entries == [.invalid("Team: x@example.com, Sub: y@example.com, z@example.com;, w@example.com;")])
+        #expect(entries == [.invalid("Team: x@example.com, Broken <y@not a host>;")])
         #expect(entries.mailboxes.isEmpty)
         // Written out and read back, the text still names no address.
         #expect(AddressParser.parseAddressList(entries.map(\.description).joined(separator: ", ")).mailboxes.isEmpty)

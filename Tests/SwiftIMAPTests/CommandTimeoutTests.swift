@@ -164,7 +164,7 @@ struct CommandTimeoutTimerTests {
             try await withLoggedInServer(withholdsLiteral: true, withheldReply: reply) { server, _ in
                 _ = try await server.selectMailbox("INBOX")
                 do {
-                    let _: SwiftMail.MessageIdentifierSet<SwiftMail.UID> = try await server.search(
+                    let _: ExtendedSearchResult<SwiftMail.UID> = try await server.extendedSearch(
                         criteria: [.text("päss")])
                     Issue.record("the search should have been rejected")
                 } catch {
@@ -183,7 +183,7 @@ struct CommandTimeoutTimerTests {
             try await withLoggedInServer(withholdsLiteral: true, withheldReply: reply) { server, testServer in
                 _ = try await server.selectMailbox("INBOX")
                 do {
-                    let _: SwiftMail.MessageIdentifierSet<SwiftMail.UID> = try await server.search(
+                    let _: ExtendedSearchResult<SwiftMail.UID> = try await server.extendedSearch(
                         criteria: [.text("päss")])
                     Issue.record("the search should have been rejected")
                 } catch {

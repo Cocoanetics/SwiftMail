@@ -106,7 +106,7 @@ struct PrimaryQResyncPublicAPITests {
         "ENABLE=OTHER"
     ])
     func primaryEnableRejectsLookalikeCapabilities(_ capability: String) async throws {
-        let harness = try await makeQResyncHarness(capabilities: [Capability(capability)])
+        let harness = try await makeQResyncHarness(capabilities: [try #require(Capability(capability))])
 
         await #expect(throws: IMAPError.self) {
             _ = try await harness.server.enable([.qresync])
@@ -121,7 +121,7 @@ struct PrimaryQResyncPublicAPITests {
         "QRESYNC=OTHER"
     ])
     func primaryQResyncRejectsLookalikeCapabilities(_ capability: String) async throws {
-        let harness = try await makeQResyncHarness(capabilities: [Capability(capability)])
+        let harness = try await makeQResyncHarness(capabilities: [try #require(Capability(capability))])
 
         await #expect(throws: IMAPError.self) {
             _ = try await harness.server.selectMailbox(

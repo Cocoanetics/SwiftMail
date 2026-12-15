@@ -31,6 +31,7 @@ struct AppendCommand: IMAPCommand {
         var mailboxBuffer = channel.allocator.buffer(capacity: mailboxName.utf8.count)
         mailboxBuffer.writeString(mailboxName)
         let mailbox = MailboxName(mailboxBuffer)
+        let commandTag = Command.Tag(generated: tag)
 
         let nioFlags = flags.map { $0.toNIO() }
         let appendOptions = AppendOptions(flagList: nioFlags, internalDate: internalDate)
@@ -41,7 +42,7 @@ struct AppendCommand: IMAPCommand {
         let validate = IMAPWriteScope.validate
         channel.eventLoop.execute {
             do { try validate() } catch { channel.close(promise: nil); return }
-            let start = IMAPClientHandler.OutboundIn.part(.append(.start(tag: tag, appendingTo: mailbox)))
+            let start = IMAPClientHandler.OutboundIn.part(.append(.start(tag: commandTag, appendingTo: mailbox)))
             channel.write(start, promise: nil)
             channel.write(IMAPClientHandler.OutboundIn.part(.append(.beginMessage(message: metadata))), promise: nil)
             // Flush APPEND metadata first so servers can respond with literal continuation.

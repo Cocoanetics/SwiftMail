@@ -208,20 +208,21 @@ struct AddressFieldIntegrationTests {
 
     @Test("An attached message's ENVELOPE gives strings that read back")
     func embeddedEnvelopeStrings() throws {
-        func address(_ name: String?, _ mailbox: String) -> EmailAddressListElement {
-            .singleAddress(NIOIMAPCore.EmailAddress(
+        func address(_ name: String?, _ mailbox: String) -> NIOIMAPCore.EmailAddress {
+            NIOIMAPCore.EmailAddress(
                 personName: name.map { ByteBuffer(string: $0) },
                 sourceRoot: nil,
                 mailbox: ByteBuffer(string: mailbox),
                 host: ByteBuffer(string: "example.com")
-            ))
+            )
         }
         let team = EmailAddressGroup(groupName: ByteBuffer(string: "Team"), sourceRoot: nil, children: [
             address("Doe, Bob", "bob")
         ])
         let envelope = Envelope(
-            date: nil, subject: ByteBuffer(string: "Fwd"), from: [address("Anna", "anna")], sender: [], reply: [],
-            to: [address(#"Jane "JJ" Doe"#, "jane"), .group(team)], cc: [], bcc: [], inReplyTo: nil, messageID: nil
+            date: nil, subject: ByteBuffer(string: "Fwd"), from: [.singleAddress(address("Anna", "anna"))],
+            sender: [], reply: [], to: [.singleAddress(address(#"Jane "JJ" Doe"#, "jane")), .group(team)],
+            cc: [], bcc: [], inReplyTo: nil, messageID: nil
         )
         let text = BodyStructure.Singlepart.Text(mediaSubtype: "plain", lineCount: 1)
         let fields = BodyStructure.Fields(

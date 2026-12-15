@@ -49,7 +49,7 @@ struct EnableCommandTests {
         "X}TEST"
     ])
     func acceptsValidCapabilityAtoms(_ value: String) throws {
-        try EnableCommand(capabilities: [Capability(value)]).validate()
+        try EnableCommand(capabilities: [try #require(Capability(value))]).validate()
     }
 
     @Test(arguments: [
@@ -74,12 +74,9 @@ struct EnableCommandTests {
         "X]TEST"
     ])
     func rejectsInvalidCapabilityAtoms(_ value: String) {
-        expectInvalidArgument([Capability(value)])
-    }
-
-    @Test
-    func rejectsMixedValidAndInvalidCapabilities() {
-        expectInvalidArgument([.qresync, Capability("X=ok\r\nA999 LOGOUT"), .condStore])
+        // swift-nio-imap validates a capability when it is built, so no invalid one can reach
+        // EnableCommand or the wire.
+        #expect(Capability(value) == nil)
     }
 
     @Test

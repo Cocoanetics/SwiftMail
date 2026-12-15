@@ -190,7 +190,7 @@ public indirect enum SearchCriteria: Sendable {
     /// The `CHARSET` argument a `SEARCH` command needs for `criteria`: `"UTF-8"` when any
     /// search string is not pure US-ASCII, otherwise `nil` so ASCII-only searches keep their
     /// existing wire shape.
-    static func searchCharset(for criteria: [SearchCriteria]) -> String? {
+    static func searchCharset(for criteria: [SearchCriteria]) -> CharacterSetName? {
         criteria.contains { $0.requiresUTF8Charset } ? "UTF-8" : nil
     }
 
