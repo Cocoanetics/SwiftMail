@@ -140,9 +140,13 @@ struct MessageInfoAddressTests {
         ])
         let replyDesk = SwiftMail.EmailAddress(name: "Reply Desk", address: "replies@example.com")
         #expect(info.replyToAddresses == [.mailbox(replyDesk)])
+        // swift-nio-imap never nests groups: the unclosed outer start marker comes through as an
+        // address without a host, kept as invalid text, and the stray end marker carries nothing.
         #expect(info.toAddresses == [
             .mailbox(Self.jane),
-            .invalid("Team: a@example.com, Sub: b@example.com;;"),
+            .invalid("Team@"),
+            .mailbox(.init(address: "a@example.com")),
+            .group(name: "Sub", members: [.init(address: "b@example.com")]),
             .group(name: "undisclosed-recipients", members: [])
         ])
         #expect(info.ccAddresses == [.invalid("x@exa mple.com"), .mailbox(.init(address: #""john doe"@example.com"#))])
