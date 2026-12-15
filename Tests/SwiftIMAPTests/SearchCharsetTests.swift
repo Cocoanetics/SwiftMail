@@ -56,6 +56,35 @@ struct SearchCharsetTests {
         #expect(wire.contains("TEXT \"invoice\""))
     }
 
+    /// The sort charset is only sent with SORT: an invalid one is rejected before a SORT is
+    /// sent, and ignored by a plain SEARCH, which never carries it.
+    @Test(arguments: ["", "UTF-8\r\nA999 LOGOUT", "Ünïcode"])
+    func invalidSortCharsetRejectsSortAndIsIgnoredBySearch(_ sortCharset: String) async throws {
+        let sort = SearchCommand<SwiftMail.UID>(
+            criteria: [.text("invoice")], sortCriteria: [.descending(.date)], sortCharset: sortCharset, useSort: true
+        )
+        #expect(throws: IMAPError.self) { try sort.validate() }
+        let extendedSort = ExtendedSearchCommand<SwiftMail.UID>(
+            criteria: [.text("invoice")], sortCriteria: [.descending(.date)], sortCharset: sortCharset,
+            useSort: true, useEsearch: true
+        )
+        #expect(throws: IMAPError.self) { try extendedSort.validate() }
+
+        let search = SearchCommand<SwiftMail.UID>(criteria: [.text("invoice")], sortCharset: sortCharset)
+        try search.validate()
+        let wire = try await Self.wireFormat(of: search.toTaggedCommand(tag: "C005"))
+        #expect(wire.hasPrefix("C005 UID SEARCH "))
+        #expect(!wire.contains("CHARSET"))
+
+        let extended = ExtendedSearchCommand<SwiftMail.UID>(
+            criteria: [.text("invoice")], sortCharset: sortCharset, useEsearch: true
+        )
+        try extended.validate()
+        let extendedWire = try await Self.wireFormat(of: extended.toTaggedCommand(tag: "C006"))
+        #expect(extendedWire.hasPrefix("C006 UID SEARCH RETURN "))
+        #expect(!extendedWire.contains("CHARSET"))
+    }
+
     @Test
     func charsetDetectionCoversStringCarryingCriteria() {
         #expect(SearchCriteria.header("Subject", "naïve").requiresUTF8Charset)

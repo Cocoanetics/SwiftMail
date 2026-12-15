@@ -107,13 +107,14 @@ struct ExtendedSearchCommand<T: MessageIdentifier>: IMAPTaggedCommand, Sendable 
 
         let key = SearchKey.and(nioCriteria)
         let charset = SearchCriteria.searchCharset(for: criteria)
-        guard let sortCharset = CharacterSetName(self.sortCharset) else {
-            preconditionFailure("validate() rejects a sortCharset that is not a valid IMAP charset")
-        }
 
         let returnOptions = self.returnOptions
 
         if useSort {
+            // Only SORT sends the charset; validate() has rejected an invalid one by now.
+            guard let sortCharset = CharacterSetName(self.sortCharset) else {
+                preconditionFailure("validate() rejects a sortCharset that is not a valid IMAP charset")
+            }
             if T.self == UID.self {
                 return TaggedCommand(
                     tag: tag,
