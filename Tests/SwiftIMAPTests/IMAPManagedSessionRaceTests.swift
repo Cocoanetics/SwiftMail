@@ -49,7 +49,7 @@ extension IMAPNamedConnectionTests {
             switch stage {
                 case "tcp": await fixture.holdFirstManagedConnection(at: gate)
                 case "oauth":
-                    await server.setXOAUTH2AccessTokenProvider(email: "u", accessTokenProvider: provider.token)
+                    await server.setXOAUTH2AccessTokenProvider(email: "u") { try await provider.token() }
                 default: break
             }
             let first = Task { try await server.connection(named: "shared") }

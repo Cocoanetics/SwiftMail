@@ -238,7 +238,7 @@ extension IMAPError {
         }
         reason += " \(responseText.text)"
         if case .badCharset(let supportedCharsets)? = responseText.code {
-            return .searchCharsetNotSupported(supportedCharsets: supportedCharsets, reason: reason)
+            return .searchCharsetNotSupported(supportedCharsets: supportedCharsets.map(String.init), reason: reason)
         }
         return .commandFailed(reason)
     }

@@ -276,7 +276,7 @@ struct CondStoreQResyncCapabilityTests {
         _ expectCondStore: Bool,
         _ expectQResync: Bool
     ) async throws {
-        let capabilities = Set(advertised.map { Capability($0) })
+        let capabilities = Set(try advertised.map { try #require(Capability($0)) })
         let harness = try await makeQResyncHarness(capabilities: capabilities)
         #expect(await harness.server.supportsCondStore == expectCondStore)
         #expect(await harness.server.supportsQResync == expectQResync)

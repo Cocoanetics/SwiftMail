@@ -13,7 +13,8 @@ final class EnableHandler: BaseIMAPCommandHandler<[Capability]>, IMAPCommandHand
         if case .untagged(.enableData(let capabilities)) = response {
             lock.withLock {
                 for capability in capabilities {
-                    let capability = Capability(String(capability).uppercased())
+                    // Uppercasing an ASCII atom keeps it an atom, so the fallback never applies.
+                    let capability = Capability(String(capability).uppercased()) ?? capability
                     guard seenCapabilities.insert(capability).inserted else { continue }
                     enabledCapabilities.append(capability)
                 }
