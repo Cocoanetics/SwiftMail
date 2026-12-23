@@ -174,7 +174,7 @@ final class FetchMessageInfoHandler: BaseIMAPCommandHandler<[MessageInfo]>, IMAP
             guard let index = currentMessageIndex() else { return }
             var header = self.messageInfos[index]
 
-            Self.applyMissingStandardHeaders(allHeaders, to: &header)
+            Self.applyMissingStandardHeaders(allHeaders, ordered: orderedHeaders, to: &header)
 
             if let references = referencesValue, !references.isEmpty {
                 let parsed = Self.parseMessageIDs(from: references)
@@ -192,17 +192,29 @@ final class FetchMessageInfoHandler: BaseIMAPCommandHandler<[MessageInfo]>, IMAP
     /// authoritative when both representations are present, whichever of the
     /// two the server sends first: ENVELOPE only sets an address field it has
     /// (an empty group counts), and the header only fills one still empty.
+    /// A repeated address field gives the addresses of all its lines in order,
+    /// as servers list them in ENVELOPE; each line is parsed on its own, so a
+    /// malformed one cannot swallow the next. For From the first line that is not
+    /// empty decides, as in ENVELOPE: when it has no address, it is the whole value.
     private static func applyMissingStandardHeaders(
         _ fields: [String: String],
+        ordered: [(key: String, value: String)],
         to header: inout MessageInfo
     ) {
         let parsed = EMLParser.buildMessageInfo(from: fields)
+        func lines(_ field: String) -> [[AddressListEntry]] {
+            ordered.filter { $0.key == field }.map { AddressParser.parseAddressList($0.value) }.filter { !$0.isEmpty }
+        }
+        func addresses(_ field: String) -> [AddressListEntry] { lines(field).flatMap { $0 } }
         if header.subject == nil { header.subject = parsed.subject }
-        if header.fromAddresses.isEmpty { header.fromAddresses = parsed.fromAddresses }
-        if header.replyToAddresses.isEmpty { header.replyToAddresses = parsed.replyToAddresses }
-        if header.toAddresses.isEmpty { header.toAddresses = parsed.toAddresses }
-        if header.ccAddresses.isEmpty { header.ccAddresses = parsed.ccAddresses }
-        if header.bccAddresses.isEmpty { header.bccAddresses = parsed.bccAddresses }
+        if header.fromAddresses.isEmpty {
+            let from = lines("from")
+            header.fromAddresses = from.first.map { $0.mailboxes.isEmpty ? $0 : from.flatMap { $0 } } ?? []
+        }
+        if header.replyToAddresses.isEmpty { header.replyToAddresses = addresses("reply-to") }
+        if header.toAddresses.isEmpty { header.toAddresses = addresses("to") }
+        if header.ccAddresses.isEmpty { header.ccAddresses = addresses("cc") }
+        if header.bccAddresses.isEmpty { header.bccAddresses = addresses("bcc") }
         if header.date == nil, let rawDate = fields["date"] {
             header.date = parseEnvelopeDate(rawDate)
         }
