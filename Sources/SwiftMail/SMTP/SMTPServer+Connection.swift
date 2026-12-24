@@ -22,6 +22,8 @@ extension SMTPServer {
 
      - Throws:
        - `SMTPError.connectionFailed` if the connection cannot be established
+       - `SMTPError.unexpectedResponse` if the server refuses the connection in its
+         greeting or its answer to `EHLO` or `STARTTLS`, with the server's reply
        - `SMTPError.tlsFailed` if TLS negotiation fails
        - `NIOSSLError` if SSL/TLS setup fails
        - `CancellationError` if the task is cancelled while waiting for the server
@@ -81,7 +83,7 @@ extension SMTPServer {
 
             // Check if the greeting is positive
             guard greeting.code >= 200 && greeting.code < 300 else {
-                throw SMTPError.connectionFailed("Server rejected connection: \(greeting.message)")
+                throw SMTPError.unexpectedResponse(SMTPResponse(code: greeting.code, message: greeting.message))
             }
 
             // Fetch capabilities using our new method
@@ -247,6 +249,10 @@ extension SMTPServer {
                     + "Cannot continue without encryption."
                 logger.error("\(failureMessage)")
                 await closeAndClearChannel(holding: permit)
+                // The server answered: its reply says more than a failed upgrade.
+                if case SMTPError.unexpectedResponse = cause {
+                    throw cause
+                }
                 throw SMTPError.tlsFailed("STARTTLS upgrade failed: \(cause)")
             }
         }
@@ -319,7 +325,7 @@ extension SMTPServer {
 
      - Throws:
        - `SMTPError.tlsFailed` if TLS negotiation fails
-       - `SMTPError.commandFailed` if STARTTLS command fails
+       - `SMTPError.unexpectedResponse` if the server refuses STARTTLS
        - `SMTPError.connectionFailed` if not connected, or if the connection closed before the handshake began
      - Returns: The recorder installed after the TLS handler, which keeps a failed handshake's error
      - Note: Logs TLS upgrade attempts at info level

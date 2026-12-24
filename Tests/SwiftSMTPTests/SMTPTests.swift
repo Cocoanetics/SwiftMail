@@ -1444,6 +1444,38 @@ struct SMTPTests {
         }
     }
 
+    /// A server can refuse the connection before any message: in its greeting (a
+    /// 3yz is no greeting either) or in its answer to EHLO. The caller gets the
+    /// whole reply, so its code can tell a refusal from a server that is closing.
+    @Test(arguments: [true, false], [
+        "554 5.7.1 No service for this address", "421 4.3.2 Too busy", "354 not a greeting"
+    ])
+    func testRefusedConnectionReportsTheServerReply(inGreeting: Bool, line: String) async throws {
+        let code = try #require(Int(line.prefix(3)))
+        // A 3yz answer to EHLO is taken as a success, as before.
+        guard inGreeting || code >= 400 else { return }
+        var script = SMTPServerScript()
+        if inGreeting {
+            script.greeting = .reply(line)
+        } else {
+            script.ehloRefusal = line
+        }
+        let testServer = SMTPTestServer(script: script)
+        try testServer.start()
+        try await testServer.run {
+            let client = SMTPServer(host: "127.0.0.1", port: testServer.port, transportSecurity: .plainText)
+            let error = await #expect(throws: SMTPError.self) {
+                try await client.connect()
+            }
+            guard case .unexpectedResponse(let response)? = error else {
+                Issue.record("Expected unexpectedResponse, got \(String(describing: error))")
+                return
+            }
+            #expect(response == SMTPResponse(code: code, message: line))
+            #expect(await !client.hasChannelForTesting)
+        }
+    }
+
     @Test
     func testGreetingTimeoutNamesTheStep() async throws {
         var script = SMTPServerScript()

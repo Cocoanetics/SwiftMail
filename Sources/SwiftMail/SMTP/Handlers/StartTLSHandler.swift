@@ -18,7 +18,7 @@ final class StartTLSHandler: BaseSMTPHandler<Bool>, @unchecked Sendable {
             return true
         } else if response.code >= 400 {
             // Error response
-            promise.fail(SMTPError.tlsFailed("STARTTLS failed: \(response.message)"))
+            handleError(response: response)
             return true
         }
 
@@ -31,13 +31,5 @@ final class StartTLSHandler: BaseSMTPHandler<Bool>, @unchecked Sendable {
      */
     override func handleSuccess(response: SMTPResponse) {
         promise.succeed(true)
-    }
-
-    /**
-     Handle an error response
-     - Parameter response: The parsed SMTP response
-     */
-    override func handleError(response: SMTPResponse) {
-        promise.fail(SMTPError.tlsFailed("STARTTLS failed: \(response.message)"))
     }
 }

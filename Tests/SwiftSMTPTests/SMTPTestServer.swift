@@ -118,6 +118,8 @@ enum SMTPStartTLSAnswer {
 struct SMTPServerScript {
     /// What the server sends as soon as it accepts the connection.
     var greeting: SMTPScriptAction = .reply("220 smtp.test ESMTP SMTPTestServer ready")
+    /// The reply line to every EHLO; `nil` answers with the server's capabilities.
+    var ehloRefusal: String?
     var onMailFrom: [SMTPScriptAction] = [.reply("250 OK")]
     var onRcptTo: [SMTPScriptAction] = [.reply("250 OK")]
     var onData: [SMTPScriptAction] = [.reply("354 End data with <CRLF>.<CRLF>")]
@@ -506,6 +508,10 @@ final class SMTPTestServer {
         recordCommand(line)
         let upper = line.uppercased()
 
+        if upper.hasPrefix("EHLO"), let refusal = script.ehloRefusal {
+            sendLine(fd: fileDescriptor, refusal + "\r\n")
+            return .keepGoing
+        }
         if upper.hasPrefix("EHLO") || upper.hasPrefix("HELO") {
             var reply = "250-smtp.test greets you\r\n"
             for capability in ehloCapabilities.dropLast() {

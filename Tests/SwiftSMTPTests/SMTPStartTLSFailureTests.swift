@@ -22,6 +22,17 @@ struct SMTPStartTLSFailureTests {
         return reason
     }
 
+    private func reply(_ error: SMTPError?) throws -> SMTPResponse {
+        guard case .unexpectedResponse(let response)? = error else {
+            throw Unexpected(error: error)
+        }
+        return response
+    }
+
+    private struct Unexpected: Error {
+        let error: SMTPError?
+    }
+
     #if os(macOS) || os(Linux)
     /// A fatal TLS alert record: content type 21, record version 3.1, length 2,
     /// level fatal (2), description protocol_version (70). A server that cannot
@@ -87,14 +98,12 @@ struct SMTPStartTLSFailureTests {
         #expect(reason.contains("EOF"), "\(reason)")
     }
 
-    // MARK: - SMTP-level failures keep their own text
+    // MARK: - The server's reply is reported as itself
 
-    @Test
-    func refusedSTARTTLSReportsTheServerReply() async throws {
-        let result = try await connectError(answer: .refuse("454 4.7.0 TLS not available due to temporary reason"))
-        let reason = try #require(tlsFailedReason(result.error))
-        #expect(reason == Self.upgradeFailed
-            + "SMTP TLS failed: STARTTLS failed: 454 4.7.0 TLS not available due to temporary reason")
+    @Test(arguments: ["454 4.7.0 TLS not available due to temporary reason", "554 5.7.1 No service"])
+    func refusedSTARTTLSReportsTheServerReply(_ line: String) async throws {
+        let result = try await connectError(answer: .refuse(line))
+        #expect(try reply(result.error) == SMTPResponse(code: try #require(Int(line.prefix(3))), message: line))
     }
 
     @Test
@@ -114,8 +123,7 @@ struct SMTPStartTLSFailureTests {
             ehloCapabilities: ["starttls"]
         )
         #expect(result.commands.contains("STARTTLS"), "\(result.commands)")
-        let reason = try #require(tlsFailedReason(result.error))
-        #expect(reason.contains("454"), "\(reason)")
+        #expect(try reply(result.error).code == 454)
     }
     #endif
 
@@ -292,9 +300,8 @@ struct SMTPStartTLSFailureTests {
         _ = try await channel.waitForOutboundWrite(as: ByteBuffer.self)
         try await channel.writeInbound(SMTPResponse(code: 421, message: "4.3.2 Service not available"))
 
-        let reason = try #require(tlsFailedReason(await outcome.value as? SMTPError))
-        #expect(reason.hasPrefix(Self.upgradeFailed + "SMTP "), "\(reason)")
-        #expect(reason == Self.upgradeFailed + "SMTP connection failed: SMTP error: 421 4.3.2 Service not available")
+        #expect(try reply(await outcome.value as? SMTPError)
+            == SMTPResponse(code: 421, message: "4.3.2 Service not available"))
         #expect(await !server.hasChannelForTesting)
     }
 

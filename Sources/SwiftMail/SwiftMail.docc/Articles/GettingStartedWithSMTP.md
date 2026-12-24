@@ -67,6 +67,10 @@ When a wait expires, the error names the step: `Greeting timeout`,
 ``SMTPError/connectionFailed(_:)``; during the STARTTLS upgrade, including the
 `EHLO` that follows it, it is reported as ``SMTPError/tlsFailed(_:)``.
 
+When the server refuses at one of these steps, for example with a `554` greeting,
+the error is ``SMTPError/unexpectedResponse(_:)`` with the server's reply, so you
+can tell a refusal from a server that asks you to come back later.
+
 ## Configuring Submission Timeouts
 
 SwiftMail uses separate timeout budgets for the SMTP command replies, message
