@@ -13,7 +13,7 @@ extension SMTPServer {
 
      - Returns: Array of capability strings reported by the server
      - Throws:
-       - `SMTPError.commandFailed` if the EHLO command fails
+       - `SMTPError.unexpectedResponse` if the server refuses EHLO
        - `SMTPError.connectionFailed` if not connected
      - Note: Updates the internal capabilities array with the server's response
      */

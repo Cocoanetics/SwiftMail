@@ -56,8 +56,8 @@ class BaseSMTPHandler<T: Sendable>: ChannelInboundHandler,
     /// Handle an error response
     /// - Parameter response: The parsed SMTP response
     open func handleError(response: SMTPResponse) {
-        // Default implementation, subclasses should override
-        promise.fail(SMTPError.connectionFailed("SMTP error: \(response.code) \(response.message)"))
+        // Keep the whole reply: its code tells a refusal from "try again later".
+        promise.fail(SMTPError.unexpectedResponse(response))
     }
 
     /// Cancel any active timeout
