@@ -18,7 +18,8 @@ protocol IMAPCommand: SendableMetatype where ResultType: Sendable {
     var timeoutSeconds: Int { get }
 
     /// Whether a connection found closed is reopened (and re-authenticated) to run this
-    /// command. A command that only ends the session opts out.
+    /// command. A command that only ends the session, or that is part of opening the
+    /// connection, opts out.
     var reopensClosedConnection: Bool { get }
 
     /// Check if the command is valid before execution
@@ -47,8 +48,8 @@ protocol IMAPTaggedCommand: IMAPCommand {
     func toTaggedCommand(tag: String) -> TaggedCommand
 }
 
-/// Thrown instead of reconnecting when a command that only ends a session finds its
-/// connection already closed: there is no session left for it to end.
+/// Thrown instead of reconnecting when a command that belongs to this one connection
+/// finds it already closed (`IMAPCommand.reopensClosedConnection`).
 struct IMAPSessionAlreadyEnded: Error {}
 
 // Provide reasonable defaults.

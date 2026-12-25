@@ -139,14 +139,18 @@ extension IMAPConnection {
     }
 
     private func initialHandlers(_ context: TransportContext, greeting: IMAPGreetingHandler) -> [ChannelHandler] {
-        let parserOptions = parserLimits.makeParserOptions(bufferLimit: responseBufferLimit)
-        return [
-            IMAPClientHandler(parserOptions: parserOptions, maximumBufferSize: responseBufferLimit),
+        [
+            makeDecoder(),
             // Bound the complete FETCH response directly behind the decoder.
             IMAPResponseLimitGuard(bodySizeLimit: parserLimits.bodySizeLimit, logger: logger,
                                    connectionContext: connectionContext),
             context.duplexLogger, greeting, context.responseBuffer
         ]
+    }
+
+    func makeDecoder() -> IMAPClientHandler {
+        let parserOptions = parserLimits.makeParserOptions(bufferLimit: responseBufferLimit)
+        return IMAPClientHandler(parserOptions: parserOptions, maximumBufferSize: responseBufferLimit)
     }
 
 }

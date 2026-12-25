@@ -10,6 +10,9 @@ struct CapabilityCommand: IMAPTaggedCommand {
     typealias ResultType = [Capability]
     typealias HandlerType = CapabilityHandler
 
+    /// `false` while the connection is still being opened.
+    var reopensClosedConnection = true
+
     /// Convert to an IMAP tagged command
     /// - Parameter tag: The command tag
     /// - Returns: A TaggedCommand ready to be sent to the server
