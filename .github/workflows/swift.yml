@@ -14,7 +14,14 @@ env:
 jobs:
 
   build-macos:
-    runs-on: xcode-27
+    # GitHub first. MC opts in one job on one retry of this run.
+    runs-on: >-
+      ${{ github.run_attempt != '1' &&
+          ((github.event_name == 'push' && github.ref_type == 'branch') ||
+           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+          vars[format('MC_TART_BUILD_MACOS_{0}_{1}', github.run_id, github.run_attempt)] == github.sha &&
+          format('mc-tart-build-macos-{0}-{1}', github.run_id, github.run_attempt) ||
+          'xcode-27' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
@@ -62,7 +69,14 @@ jobs:
           exit "$STATUS"
 
   build-ios:
-    runs-on: xcode-27
+    # GitHub first. MC opts in one job on one retry of this run.
+    runs-on: >-
+      ${{ github.run_attempt != '1' &&
+          ((github.event_name == 'push' && github.ref_type == 'branch') ||
+           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+          vars[format('MC_TART_BUILD_IOS_{0}_{1}', github.run_id, github.run_attempt)] == github.sha &&
+          format('mc-tart-build-ios-{0}-{1}', github.run_id, github.run_attempt) ||
+          'xcode-27' }}
     steps:
       - uses: actions/checkout@v6
       # Xcode 27.1 ships Swift 6.4.x.
