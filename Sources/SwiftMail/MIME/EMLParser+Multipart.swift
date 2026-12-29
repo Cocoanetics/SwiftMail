@@ -47,17 +47,23 @@ extension EMLParser {
     /// message size.
     private static let maxBoundaryLength = 70
 
+    /// How many multipart bodies are split inside one another. Real mail uses
+    /// only a few; a deeper body is kept whole.
+    static let maximumMultipartDepth = 30
+
     /// Parse a multipart body, splitting by boundary. Each part records this
-    /// multipart, after `enclosing`, as enclosing it.
+    /// multipart, after `enclosing`, as enclosing it. A body that already
+    /// stands inside ``maximumMultipartDepth`` others is kept whole as one part.
     static func parseMultipart(
         contentType: String,
         bodyData: Data,
         sectionPath: [Int],
         enclosing: [EnclosingMultipart] = []
     ) -> [MessagePart] {
-        guard let boundary = extractBoundary(from: contentType),
+        guard enclosing.count < maximumMultipartDepth,
+              let boundary = extractBoundary(from: contentType),
               !boundary.isEmpty, boundary.utf8.count <= maxBoundaryLength else {
-            // No usable boundary — treat as opaque
+            // Too deep, or no usable boundary — treat as opaque
             let section = sectionPath.isEmpty ? [1] : sectionPath
             return [MessagePart(
                 section: Section(section),
