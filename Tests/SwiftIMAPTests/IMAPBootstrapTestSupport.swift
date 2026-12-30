@@ -3,6 +3,7 @@ import NIO
 import NIOEmbedded
 import NIOIMAP
 import NIOIMAPCore
+import Synchronization
 import Testing
 @testable import SwiftMail
 
@@ -66,10 +67,13 @@ final class BootstrapDriver {
     typealias Initializer = (Channel) -> EventLoopFuture<Void>
     let initializer = IMAPTerminal<Initializer>()
     let tcp: EventLoopPromise<Channel>
+    /// How many times the connection has been opened.
+    let bootstraps = Mutex(0)
 
     init(_ connection: IMAPConnection) {
         tcp = connection.group.next().makePromise(of: Channel.self)
         connection.bootstrapOverrideForTesting = { [self] initialize in
+            bootstraps.withLock { $0 += 1 }
             initializer.complete(.success(initialize))
             return tcp.futureResult
         }

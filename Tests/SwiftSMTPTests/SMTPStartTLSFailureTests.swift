@@ -12,9 +12,9 @@ import Testing
 /// uses POSIX sockets, so those cases are gated like the other socket tests.
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct SMTPStartTLSFailureTests {
-    private static let upgradeFailed = "STARTTLS upgrade failed: "
+    static let upgradeFailed = "STARTTLS upgrade failed: "
 
-    private func tlsFailedReason(_ error: SMTPError?) -> String? {
+    func tlsFailedReason(_ error: SMTPError?) -> String? {
         guard case .tlsFailed(let reason)? = error else {
             Issue.record("Expected tlsFailed, got \(String(describing: error))")
             return nil
@@ -33,6 +33,20 @@ struct SMTPStartTLSFailureTests {
         let error: SMTPError?
     }
 
+    /// A channel that reads server replies from bytes, as a connection does, set as
+    /// the server's.
+    func plainChannel(of server: SMTPServer) async throws -> NIOAsyncTestingChannel {
+        let channel = NIOAsyncTestingChannel()
+        try await channel.eventLoop.submit {
+            try channel.pipeline.syncOperations.addHandlers([
+                ByteToMessageHandler(SMTPLineBasedFrameDecoder()), SMTPResponseHandler()
+            ])
+        }.get()
+        try await channel.connect(to: try SocketAddress(ipAddress: "127.0.0.1", port: 587))
+        await server.replaceChannelForTesting(channel)
+        return channel
+    }
+
     #if os(macOS) || os(Linux)
     /// A fatal TLS alert record: content type 21, record version 3.1, length 2,
     /// level fatal (2), description protocol_version (70). A server that cannot
@@ -42,7 +56,7 @@ struct SMTPStartTLSFailureTests {
     /// Plain text where a TLS record should be.
     private static let notTLS: [UInt8] = Array("250 not a TLS record\r\n".utf8)
 
-    private func connectError(
+    func connectError(
         answer: SMTPStartTLSAnswer,
         ehloCapabilities: [String] = ["STARTTLS"],
         connectionTimeouts: SMTPConnectionTimeouts = SMTPConnectionTimeouts()
@@ -132,32 +146,17 @@ struct SMTPStartTLSFailureTests {
     @Test
     func connectionClosedBeforeTheHandshakeIsAConnectionFailure() async throws {
         let server = SMTPServer(host: "smtp.example.com", port: 587, transportSecurity: .startTLS)
-        let channel = NIOAsyncTestingChannel()
-        try await channel.connect(to: try SocketAddress(ipAddress: "127.0.0.1", port: 587))
-        await server.replaceChannelForTesting(channel)
+        let channel = try await plainChannel(of: server)
+        try await channel.close()
 
-        let outcome = Task { () -> Error? in
-            do {
-                try await server.applyPostEHLOTLSPolicy(
-                    transportMode: .startTLSRequired,
-                    capabilities: ["STARTTLS"]
-                )
-                return nil
-            } catch {
-                return error
-            }
+        var caught: SMTPError?
+        do {
+            try await server.applyPostEHLOTLSPolicy(transportMode: .startTLSRequired, capabilities: ["STARTTLS"])
+        } catch let error as SMTPError {
+            caught = error
         }
 
-        // The server accepts STARTTLS and closes the connection in the same turn of
-        // the event loop, so the TLS handler can only be added to a closed channel.
-        _ = try await channel.waitForOutboundWrite(as: ByteBuffer.self)
-        try await channel.testingEventLoop.executeInContext {
-            let accepted = SMTPResponse(code: 220, message: "2.0.0 Ready to start TLS")
-            channel.pipeline.syncOperations.fireChannelRead(NIOAny(accepted))
-            channel.close(promise: nil)
-        }
-
-        let reason = try #require(tlsFailedReason(await outcome.value as? SMTPError))
+        let reason = try #require(tlsFailedReason(caught))
         #expect(reason == Self.upgradeFailed
             + "SMTP connection failed: Connection closed before the TLS handshake started")
         #expect(await !server.hasChannelForTesting)
@@ -172,9 +171,7 @@ struct SMTPStartTLSFailureTests {
         errnoCode: CInt
     ) async throws {
         let server = SMTPServer(host: "smtp.example.com", port: 587, transportSecurity: .startTLS)
-        let channel = NIOAsyncTestingChannel()
-        try await channel.connect(to: try SocketAddress(ipAddress: "127.0.0.1", port: 587))
-        await server.replaceChannelForTesting(channel)
+        let channel = try await plainChannel(of: server)
 
         let outcome = Task { () -> Error? in
             do {
@@ -190,7 +187,7 @@ struct SMTPStartTLSFailureTests {
 
         // STARTTLS is accepted, so the real TLS handler goes in and sends its ClientHello.
         _ = try await channel.waitForOutboundWrite(as: ByteBuffer.self)
-        try await channel.writeInbound(SMTPResponse(code: 220, message: "2.0.0 Ready to start TLS"))
+        try await channel.writeInbound(ByteBuffer(string: "220 2.0.0 Ready to start TLS\r\n"))
         _ = try await channel.waitForOutboundWrite(as: ByteBuffer.self)
 
         // What a socket channel does when a read fails mid-handshake: it reports the

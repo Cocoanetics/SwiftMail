@@ -110,6 +110,9 @@ enum SMTPStartTLSAnswer {
     /// Accept with 220, wait for the client's first TLS bytes, answer them with
     /// these raw bytes instead of a TLS handshake, then close once the client has.
     case acceptThenAnswerHandshake([UInt8])
+    /// Send this text exactly as given, in one write, then wait for the client to send
+    /// more or hang up. More is recorded as the command `bytesAfterSTARTTLS`.
+    case raw(String)
 }
 
 /// Per-command reply scripts. Each list is consumed one action per received
@@ -565,6 +568,8 @@ final class SMTPTestServer {
         return .keepGoing
     }
 
+    static let bytesAfterSTARTTLS = "(bytes after STARTTLS)"
+
     private func answerStartTLS(_ answer: SMTPStartTLSAnswer, fd fileDescriptor: Int32) -> CommandOutcome {
         switch answer {
             case .refuse(let line):
@@ -572,6 +577,11 @@ final class SMTPTestServer {
                 return .keepGoing
             case .silence:
                 return .keepGoing
+            case .raw(let text):
+                sendLine(fd: fileDescriptor, text)
+                var next: UInt8 = 0
+                if read(fileDescriptor, &next, 1) > 0 { recordCommand(Self.bytesAfterSTARTTLS) }
+                return .closeConnection
             case .acceptThenAnswerHandshake(let bytes):
                 sendLine(fd: fileDescriptor, "220 2.0.0 Ready to start TLS\r\n")
                 let readBuf = UnsafeMutablePointer<UInt8>.allocate(capacity: 65536)

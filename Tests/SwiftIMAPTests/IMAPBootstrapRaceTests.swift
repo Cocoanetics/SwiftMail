@@ -215,11 +215,11 @@ extension IMAPBootstrapRaceTests {
         }
     }
 
-    @Test(arguments: ["tlsAccepted", "tlsInstalled"])
-    func abortDuringSTARTTLSNeverDiscoversOnReplacement(stage: String) async throws {
+    @Test
+    func abortDuringSTARTTLSNeverDiscoversOnReplacement() async throws {
         try await withEventLoopGroup { group in
             let connection = makeConnection(group, security: .startTLS)
-            let gate = HoldGate(stage)
+            let gate = HoldGate("tlsInstalled")
             let oldFinished = IMAPTestSignal()
             connection.operationOwnerFinishedForTesting = oldFinished.signal
             connection.lifecycleCheckpointForTesting = gate.visit
@@ -235,7 +235,7 @@ extension IMAPBootstrapRaceTests {
             let installed = try await channel.eventLoop.submit {
                 (try? channel.pipeline.syncOperations.handler(type: NIOSSLClientHandler.self)) != nil
             }.get()
-            #expect(installed == (stage == "tlsInstalled"))
+            #expect(installed)
             connection.abortNow()
             await #expect(throws: IMAPAbortReason.connectionAborted) { try await connecting.value }
             try await installFreshTransport(connection)

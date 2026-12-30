@@ -4,6 +4,9 @@ import NIOIMAPCore
 import NIO
 import NIOSSL
 
+/// Lets STARTTLS replace the decoder that read plain text; NIO's default does the removal.
+extension IMAPClientHandler: @retroactive RemovableChannelHandler {}
+
 extension IMAPConnection {
     static func resolveLegacyTransportSecurity(port: Int, useTLS: Bool?) -> MailTransportSecurity {
         guard let useTLS else {
@@ -112,22 +115,16 @@ extension IMAPConnection {
             return
         }
 
-        let command = IMAPStartTLSCommand()
-        let accepted = try await executeCommandBody(command)
-        try await lifecycleCheckpoint("tlsAccepted", context: context)
-
-        guard accepted else {
-            throw IMAPError.connectionFailed("Server rejected STARTTLS")
-        }
-
-        guard let channel = self.channel, channel.isActive else {
+        let channel = context.channel
+        guard channel.isActive else {
             throw IMAPError.connectionFailed("Channel not initialized")
         }
 
         let host = self.host
         let certificateVerificationPolicy = self.certificateVerificationPolicy
         let minimumTLSVersion = self.minimumTLSVersion
-        try await channel.eventLoop.submit {
+        let handshake = TLSHandshakeErrorRecorder(eventLoop: channel.eventLoop)
+        let tlsSwitch = StartTLSSwitch(eventLoop: channel.eventLoop) {
             try self.validateTransport(context, token: token)
             let sslHandler = try Self.makeTLSHandler(
                 for: channel,
@@ -135,11 +132,36 @@ extension IMAPConnection {
                 certificateVerificationPolicy: certificateVerificationPolicy,
                 minimumTLSVersion: minimumTLSVersion
             )
-            try channel.pipeline.syncOperations.addHandler(sslHandler, position: .first)
-        }.get()
-        try await lifecycleCheckpoint("tlsInstalled", context: context)
+            // The decoder can hold bytes behind the OK, or be inside a FETCH response,
+            // when it takes the OK. The encrypted session gets a new one.
+            let pipeline = channel.pipeline.syncOperations
+            let plainTextDecoder = try pipeline.handler(type: IMAPClientHandler.self)
+            try pipeline.addHandler(self.makeDecoder(), position: .before(plainTextDecoder))
+            pipeline.removeHandler(plainTextDecoder, promise: nil)
+            // Untagged responses may come before the server's OK, but they came in
+            // plain text: they must not be handed on as part of the encrypted session.
+            context.responseBuffer.reset()
+            // Adding the TLS handler starts the handshake, which can fail at once, so the
+            // recorder goes in first and the TLS handler then goes in front of it.
+            try pipeline.addHandler(handshake, position: .first)
+            try pipeline.addHandler(sslHandler, position: .first)
+        }
+        try await channel.pipeline.addHandler(tlsSwitch, position: .first).get()
+        do {
+            _ = try await executeCommandBody(IMAPStartTLSCommand(tlsSwitch: tlsSwitch))
+            try await tlsSwitch.result()
+            try await lifecycleCheckpoint("tlsInstalled", context: context)
 
-        let refreshedCapabilities = try await executeCommandBody(CapabilityCommand())
-        try commit(on: context) { context.capabilities = Set(refreshedCapabilities) }
+            let refreshedCapabilities = try await executeCommandBody(CapabilityCommand(reopensClosedConnection: false))
+            try commit(on: context) { context.capabilities = Set(refreshedCapabilities) }
+        } catch let error as StartTLSTrailingDataError {
+            throw IMAPError.connectionFailed(error.description)
+        } catch {
+            // A failed handshake closes the channel, which can be all that CAPABILITY
+            // sees of it; report the handshake's own error instead.
+            if let cause = await handshake.recordedError() { throw cause }
+            guard error is IMAPSessionAlreadyEnded else { throw error }
+            throw IMAPError.connectionFailed("Connection closed during the STARTTLS upgrade")
+        }
     }
 }

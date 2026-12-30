@@ -331,20 +331,6 @@ extension SMTPServer {
      - Note: Logs TLS upgrade attempts at info level
      */
     private func startTLS(holding permit: SMTPOperationGate.Permit) async throws -> TLSHandshakeErrorRecorder {
-        // Send STARTTLS command using the modernized command approach
-        let command = StartTLSCommand()
-        let success = try await executeCommand(
-            command,
-            holding: permit,
-            responseTimeout: connectionTimeouts.startTLSResponse,
-            timeoutReason: "STARTTLS timeout"
-        )
-
-        // Check if STARTTLS was accepted
-        guard success else {
-            throw SMTPError.tlsFailed("Server rejected STARTTLS")
-        }
-
         guard let channel = channel else {
             throw SMTPError.connectionFailed("Not connected to SMTP server")
         }
@@ -359,21 +345,28 @@ extension SMTPServer {
         let finalTlsConfig = tlsConfig
         let host = self.host
 
-        // Add SSL handler to the pipeline using EventLoop submission to ensure correct thread.
         // Adding the TLS handler starts the handshake, which can fail at once, so the
         // recorder goes in first and the TLS handler then goes in front of it.
         let handshake = TLSHandshakeErrorRecorder(eventLoop: channel.eventLoop)
+        let tlsSwitch = StartTLSSwitch(eventLoop: channel.eventLoop) {
+            let sslContext = try NIOSSLContext(configuration: finalTlsConfig)
+            let serverHostname = MailTLSConfiguration.serverHostnameForTLSHandler(host: host)
+            let sslHandler = try NIOSSLClientHandler(context: sslContext, serverHostname: serverHostname)
+            try channel.pipeline.syncOperations.addHandler(handshake, position: .first)
+            try channel.pipeline.syncOperations.addHandler(sslHandler, position: .first)
+        }
         do {
-            try await channel.eventLoop.submit {
-                let sslContext = try NIOSSLContext(configuration: finalTlsConfig)
-                let serverHostname = MailTLSConfiguration.serverHostnameForTLSHandler(host: host)
-                let sslHandler = try NIOSSLClientHandler(context: sslContext, serverHostname: serverHostname)
-                try channel.pipeline.syncOperations.addHandler(handshake, position: .first)
-                try channel.pipeline.syncOperations.addHandler(sslHandler, position: .first)
-            }.get()
+            try await channel.pipeline.addHandler(tlsSwitch, position: .first).get()
+            _ = try await executeCommand(
+                StartTLSCommand(tlsSwitch: tlsSwitch),
+                holding: permit,
+                responseTimeout: connectionTimeouts.startTLSResponse,
+                timeoutReason: "STARTTLS timeout"
+            )
+            try await tlsSwitch.result()
         } catch ChannelError.ioOnClosedChannel {
-            // The connection closed after the server accepted STARTTLS and before the
-            // handshake began, so TLS decided nothing: report the closed connection.
+            // The connection closed before the handshake began, so TLS decided
+            // nothing: report the closed connection.
             throw SMTPError.connectionFailed("Connection closed before the TLS handshake started")
         }
 
