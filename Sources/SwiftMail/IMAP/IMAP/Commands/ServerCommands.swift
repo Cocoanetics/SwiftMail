@@ -10,7 +10,8 @@ struct CapabilityCommand: IMAPTaggedCommand {
     typealias ResultType = [Capability]
     typealias HandlerType = CapabilityHandler
 
-    /// `false` while the connection is still being opened.
+    /// `false` for the request that follows STARTTLS, which belongs to the connection just
+    /// upgraded. The one sent when the greeting lists no capabilities keeps the default.
     var reopensClosedConnection = true
 
     /// Convert to an IMAP tagged command

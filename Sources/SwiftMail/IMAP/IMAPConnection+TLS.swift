@@ -123,6 +123,7 @@ extension IMAPConnection {
         let host = self.host
         let certificateVerificationPolicy = self.certificateVerificationPolicy
         let minimumTLSVersion = self.minimumTLSVersion
+        let handshake = TLSHandshakeErrorRecorder(eventLoop: channel.eventLoop)
         let tlsSwitch = StartTLSSwitch(eventLoop: channel.eventLoop) {
             try self.validateTransport(context, token: token)
             let sslHandler = try Self.makeTLSHandler(
@@ -140,6 +141,9 @@ extension IMAPConnection {
             // Untagged responses may come before the server's OK, but they came in
             // plain text: they must not be handed on as part of the encrypted session.
             context.responseBuffer.reset()
+            // Adding the TLS handler starts the handshake, which can fail at once, so the
+            // recorder goes in first and the TLS handler then goes in front of it.
+            try pipeline.addHandler(handshake, position: .first)
             try pipeline.addHandler(sslHandler, position: .first)
         }
         try await channel.pipeline.addHandler(tlsSwitch, position: .first).get()
@@ -152,7 +156,11 @@ extension IMAPConnection {
             try commit(on: context) { context.capabilities = Set(refreshedCapabilities) }
         } catch let error as StartTLSTrailingDataError {
             throw IMAPError.connectionFailed(error.description)
-        } catch is IMAPSessionAlreadyEnded {
+        } catch {
+            // A failed handshake closes the channel, which can be all that CAPABILITY
+            // sees of it; report the handshake's own error instead.
+            if let cause = await handshake.recordedError() { throw cause }
+            guard error is IMAPSessionAlreadyEnded else { throw error }
             throw IMAPError.connectionFailed("Connection closed during the STARTTLS upgrade")
         }
     }

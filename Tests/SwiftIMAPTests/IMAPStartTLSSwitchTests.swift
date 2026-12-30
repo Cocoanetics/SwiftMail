@@ -13,7 +13,8 @@ import Testing
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct IMAPStartTLSSwitchTests {
     static let trailingData = "Server sent data after the STARTTLS response and before the TLS handshake"
-    static let closed = "Connection closed during the STARTTLS upgrade"
+    /// A fatal TLS alert record with the description protocol_version (70).
+    static let protocolVersionAlert = "\u{15}\u{3}\u{3}\u{0}\u{2}\u{2}\u{46}"
 
     // MARK: - Nothing may follow the server's OK
 
@@ -60,15 +61,52 @@ struct IMAPStartTLSSwitchTests {
     }
 
     /// TLS is in place in the step that reads the OK, so a packet right behind it is
-    /// read as TLS, which it is not.
+    /// read as TLS, which it is not. Nothing but the ClientHello has gone out.
     @Test(arguments: ["* 7 EXISTS\r\n", "* 7 EXI"])
     func dataInThePacketBehindTheAcceptanceFailsTheHandshake(_ extra: String) async throws {
         try await withPeer { peer in
             try await peer.sendInOneStep(["A001 OK begin TLS\r\n", extra])
             let error = await peer.finishConnecting()
-            #expect(connectionFailure(error) == Self.closed, "\(String(describing: error))")
+            expectHandshakeFailure(error, "WRONG_VERSION_NUMBER")
             #expect(!peer.channel.isActive)
             #expect(peer.connection.drainBufferedEvents().isEmpty)
+            #expect(peer.commandsOverTLS.isEmpty)
+            #expect(!peer.sentAfterUpgrade.contains { $0.contains("CAPABILITY") }, "\(peer.sentAfterUpgrade)")
+        }
+    }
+
+    /// The server refuses the handshake with a TLS alert before the handler of the command
+    /// that follows the upgrade is there to see it: before that command, or as it starts.
+    @Test(arguments: [false, true])
+    func alertBeforeTheNextCommandListensReportsTheHandshakeError(asItStarts: Bool) async throws {
+        try await withPeer { peer in
+            let channel = peer.channel
+            if asItStarts {
+                peer.connection.handlerPromiseCreatedForTesting = {
+                    channel.eventLoop.execute {
+                        channel.pipeline.fireChannelRead(ByteBuffer(string: Self.protocolVersionAlert))
+                    }
+                }
+            }
+            try await peer.sendInOneStep(["A001 OK begin TLS\r\n"] + (asItStarts ? [] : [Self.protocolVersionAlert]))
+            let error = await peer.finishConnecting()
+            expectHandshakeFailure(error, "TLSV1_ALERT_PROTOCOL_VERSION")
+            #expect(!channel.isActive)
+            #expect(peer.commandsOverTLS.isEmpty)
+        }
+    }
+
+    /// Running out of time closes the connection during the handshake: still a timeout.
+    @Test
+    func unansweredHandshakeReportsTheTimeout() async throws {
+        try await withPeer { peer in
+            try await peer.send("A001 OK begin TLS\r\n")
+            let error = await peer.finishConnecting(answering: false)
+            guard case .timeout? = error as? IMAPError else {
+                Issue.record("\(String(describing: error))")
+                return
+            }
+            #expect(!peer.channel.isActive)
         }
     }
 
@@ -78,7 +116,7 @@ struct IMAPStartTLSSwitchTests {
         try await withPeer { peer in
             try await peer.sendInOneStep(["A001 OK begin TLS\r\n"], thenClose: true)
             let error = await peer.finishConnecting()
-            #expect(connectionFailure(error) == Self.closed, "\(String(describing: error))")
+            expectHandshakeFailure(error, "EOF")
             #expect(!peer.channel.isActive)
             #expect(peer.commandsOverTLS.isEmpty)
         }
@@ -186,6 +224,14 @@ struct IMAPStartTLSSwitchTests {
         #expect(peer.commandsOverTLS == ["A002 CAPABILITY\r\n"])
         let events = peer.connection.drainBufferedEvents()
         #expect(events.isEmpty, "\(events)")
+    }
+
+    private func expectHandshakeFailure(_ error: Error?, _ reason: String) {
+        guard case .handshakeFailed? = error as? NIOSSLError else {
+            Issue.record("Expected handshakeFailed, got \(String(describing: error))")
+            return
+        }
+        #expect("\(String(describing: error))".contains(reason), "\(String(describing: error))")
     }
 
     private func connectionFailure(_ error: Error?) -> String? {
@@ -304,8 +350,9 @@ private final class STARTTLSPeer {
     /// Plays the server's side of TLS, and of the CAPABILITY that follows, until the
     /// connection attempt ends. The answer has a FETCH in it, which a decoder that is
     /// still inside another one can't read. Returns the attempt's error. The channel's own clock
-    /// never advances, so an attempt that is stuck is ended here.
-    func finishConnecting() async -> Error? {
+    /// never advances, so an attempt that is stuck is ended here. A peer that isn't `answering`
+    /// says nothing, and the clock runs instead.
+    func finishConnecting(answering: Bool = true) async -> Error? {
         let connection = self.connection
         let deadline = Task {
             try await Task.sleep(for: .seconds(5))
@@ -314,7 +361,11 @@ private final class STARTTLSPeer {
         defer { deadline.cancel() }
         let pump = Task { [self] in
             while !Task.isCancelled {
-                try await exchange()
+                if answering {
+                    try await exchange()
+                } else {
+                    await channel.testingEventLoop.advanceTime(by: .seconds(1))
+                }
                 await Task.yield()
             }
         }

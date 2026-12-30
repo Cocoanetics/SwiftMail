@@ -18,8 +18,8 @@ protocol IMAPCommand: SendableMetatype where ResultType: Sendable {
     var timeoutSeconds: Int { get }
 
     /// Whether a connection found closed is reopened (and re-authenticated) to run this
-    /// command. A command that only ends the session, or that is part of opening the
-    /// connection, opts out.
+    /// command. A command that only ends the session, or that is part of the STARTTLS
+    /// upgrade, opts out.
     var reopensClosedConnection: Bool { get }
 
     /// Check if the command is valid before execution
