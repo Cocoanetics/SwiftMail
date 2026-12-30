@@ -217,3 +217,87 @@ struct FetchMessageInfoHeaderFallbackTests {
         return response
     }
 }
+
+// MARK: - Repeated address lines
+
+extension FetchMessageInfoHeaderFallbackTests {
+    @Test
+    func testRepeatedAddressFieldsReadLikeTheEnvelope() async throws {
+        let fields = ["From", "Reply-To", "To", "Cc", "Bcc"]
+        let headerBlock = fields.map { name in
+            let key = name.lowercased()
+            return "\(name): One <\(key)1@example.com>\r\n\(name): \(key)2@example.com, Three <\(key)3@example.com>\r\n"
+        }.joined() + "\r\n"
+        func list(_ key: String) -> String {
+            "((\"One\" NIL \"\(key)1\" \"example.com\")(NIL NIL \"\(key)2\" \"example.com\")"
+                + "(\"Three\" NIL \"\(key)3\" \"example.com\"))"
+        }
+        let envelope = "(NIL NIL \(list("from")) NIL \(list("reply-to")) \(list("to"))"
+            + " \(list("cc")) \(list("bcc")) NIL NIL)"
+
+        let withoutEnvelope = try await executeFetch([
+            fetchResponse(sequenceNumber: 1, headerFields: fields, headerBlock: headerBlock),
+            "A001 OK FETCH completed\r\n"
+        ])
+        let withEnvelope = try await executeFetch([
+            fetchResponse(sequenceNumber: 1, envelope: envelope, headerFields: ["Subject"], headerBlock: "\r\n"),
+            "A001 OK FETCH completed\r\n"
+        ])
+
+        let header = try #require(withoutEnvelope.first)
+        let expected = try #require(withEnvelope.first)
+        let authors = ["from1@example.com", "from2@example.com", "from3@example.com"]
+        #expect(header.fromAddresses.mailboxes.map(\.address) == authors)
+        #expect(header.fromAddresses == expected.fromAddresses)
+        #expect(header.replyToAddresses == expected.replyToAddresses)
+        #expect(header.toAddresses == expected.toAddresses)
+        #expect(header.ccAddresses == expected.ccAddresses)
+        #expect(header.bccAddresses == expected.bccAddresses)
+    }
+
+    @Test
+    func testMalformedAddressLineDoesNotReachIntoTheNextOne() async throws {
+        let headerBlock = "To: \"Unclosed <one@example.com>\r\nTo: Two <two@example.com>\r\n\r\n"
+
+        let infos = try await executeFetch([
+            fetchResponse(sequenceNumber: 1, headerFields: ["To"], headerBlock: headerBlock),
+            "A001 OK FETCH completed\r\n"
+        ])
+
+        let entries = try #require(infos.first).toAddresses
+        #expect(entries.count == 2)
+        #expect(entries.mailboxes.map(\.address) == ["two@example.com"])
+    }
+
+    @Test(arguments: ["Name Only", "\"Unclosed <one@example.com>", "One <one@example.com", "Undisclosed:;"])
+    func testFirstFromLineDecidesWhenItHasNoAddress(first: String) async throws {
+        let infos = try await executeFetch([
+            fetchResponse(
+                sequenceNumber: 1,
+                headerFields: ["From"],
+                headerBlock: "From: \(first)\r\nFrom: Two <two@example.com>\r\n\r\n"
+            ),
+            "A001 OK FETCH completed\r\n"
+        ])
+
+        let entries = try #require(infos.first).fromAddresses
+        #expect(entries == AddressParser.parseAddressList(first))
+        #expect(entries.mailboxes.isEmpty)
+    }
+
+    @Test
+    func testEmptyFromLineIsPassedOver() async throws {
+        let infos = try await executeFetch([
+            fetchResponse(
+                sequenceNumber: 1,
+                headerFields: ["From"],
+                headerBlock: "From: \r\nFrom: Two <two@example.com>\r\nFrom: Three\r\n\r\n"
+            ),
+            "A001 OK FETCH completed\r\n"
+        ])
+
+        let entries = try #require(infos.first).fromAddresses
+        #expect(entries.count == 2)
+        #expect(entries.mailboxes.map(\.address) == ["two@example.com"])
+    }
+}
