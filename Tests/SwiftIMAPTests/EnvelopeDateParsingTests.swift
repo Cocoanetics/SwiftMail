@@ -26,7 +26,12 @@ struct EnvelopeDateParsingTests {
         ("Wed, 31 Jan 2018 15:02:22 UT", utc(2018, 1, 31, 15, 2, 22)),
         ("Wed, 29 Apr 2026 02:14:25 +0000 (UTC)", utc(2026, 4, 29, 2, 14, 25)), // comments
         ("Wed, 29 Apr 2026 02:14:25 -0700 (PDT) ", utc(2026, 4, 29, 9, 14, 25)),
-        ("Wed, 31 Jan 2018 15:02:22 EST (Eastern)", utc(2018, 1, 31, 20, 2, 22))
+        ("Wed, 31 Jan 2018 15:02:22 EST (Eastern)", utc(2018, 1, 31, 20, 2, 22)),
+        ("Wed, 29 Apr 2026 02:14:25 -0700 (Pacific Daylight Time)", utc(2026, 4, 29, 9, 14, 25)),
+        ("Wed, 29 Apr 2026 02:14:25 +0000(UTC)", utc(2026, 4, 29, 2, 14, 25)),
+        ("Wed, 29 Apr 2026 02:14:25 +0000 \t (UTC)\r\n ", utc(2026, 4, 29, 2, 14, 25)), // folded
+        ("Wed, 29 Apr 2026 02:14:25 +0000 ((UTC)", utc(2026, 4, 29, 2, 14, 25)),
+        ("Wed, 29 Apr 2026 02:14:25 +0000 (e\u{301}te\u{301})", utc(2026, 4, 29, 2, 14, 25)) // marks in the comment
     ]
 
     @Test(arguments: acceptedShapes)
@@ -45,10 +50,26 @@ struct EnvelopeDateParsingTests {
         "Wed, 29 Apr 2026 25:14:25 +0000",
         "Wed, 29 Apr 2026 02:61:25 +0000",
         "99 apr 2026 02:14:25 (UTC)",
-        "Wed, 31 Jan 2018 15:02:22 ZZT"
+        "Wed, 29 Apr 2026 02:14:25 +0000 ()",                  // no comment in it
+        "Wed, 29 Apr 2026 02:14:25 +0000 (a (b))",             // only the inner end is known
+        "Wed, 29 Apr 2026 02:14:25 +0000 (UTC) (UTC)",         // only the last one is cut off
+        "Wed, 29 Apr 2026 02:14:25 +0000 (UTC",                // no end
+        "Wed, 29 Apr 2026 02:14:25 +0000 UTC)",
+        "Wed, 31 Jan 2018 15:02:22 ZZT",
+        "Wed, 31 Jan 2018 15:02:22 EST\u{301}"                 // a mark in the date
     ])
     func rejectsInvalidShape(_ input: String) {
         #expect(FetchMessageInfoHandler.parseEnvelopeDate(input) == nil)
+    }
+
+    /// Only the last comment goes, with the white space around it; all else stays as written.
+    @Test(arguments: [
+        ("a (b)", "a"), ("a(b)", "a"), ("a \r\n\t(b)  ", "a"), ("a (b) (c)", "a (b)"), ("a ((b)", "a"), ("(b)", ""),
+        ("a (bc", "a (bc"), ("a b)", "a b)"), ("a ()", "a ()"), ("a (b (c))", "a (b (c))"), ("a (b) c", "a (b) c"),
+        ("a\u{A0}(b)", "a"), ("", ""), (")", ")"), ("  ", "  ")
+    ])
+    func cutsOffTheLastComment(_ input: String, _ expected: String) {
+        #expect(FetchMessageInfoHandler.withoutTrailingComment(input) == expected)
     }
 
     @Test
