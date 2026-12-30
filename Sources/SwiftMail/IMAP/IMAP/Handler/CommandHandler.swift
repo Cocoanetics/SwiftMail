@@ -30,7 +30,11 @@ class BaseIMAPCommandHandler<ResultType: Sendable>: CommandHandler, RemovableCha
     let commandTag: String?
 
     /// Whether this handler has completed processing
-    private(set) var isCompleted: Bool = false
+    private(set) var isCompleted: Bool {
+        get { lock.withLock { completed } }
+        set { lock.withLock { completed = newValue } }
+    }
+    private var completed = false
 
     /// Lock for thread-safe access to mutable properties
     let lock = NSRecursiveLock()
@@ -47,8 +51,10 @@ class BaseIMAPCommandHandler<ResultType: Sendable>: CommandHandler, RemovableCha
     /// completion must contend for the same result cell.
     var settlement: ((Result<ResultType, Error>) -> Void)?
 
-    /// Collected untagged responses during command execution
-    private(set) var untaggedResponses: [Response] = []
+    /// Untagged responses received so far. A command cancelled from outside is over before the
+    /// event loop has removed its handler, so the connection reads them while more may arrive.
+    var untaggedResponses: [Response] { lock.withLock { collectedResponses } }
+    private var collectedResponses: [Response] = []
 
     /// Initialize a new command handler
     /// - Parameters:
@@ -170,7 +176,7 @@ class BaseIMAPCommandHandler<ResultType: Sendable>: CommandHandler, RemovableCha
     /// - Returns: Whether the response was handled by this handler
     func handleUntaggedResponse(_ response: Response) -> Bool {
         // Collect all untagged responses for later inspection
-        untaggedResponses.append(response)
+        lock.withLock { collectedResponses.append(response) }
 
         // Check for BYE responses which can come at any time and terminate the connection
         if case .untagged(let payload) = response,
