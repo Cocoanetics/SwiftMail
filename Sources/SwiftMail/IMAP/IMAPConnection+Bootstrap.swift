@@ -53,7 +53,9 @@ extension IMAPConnection {
                 .channelInitializer(initializer)
                 .connect(host: host, port: port)
         }
-        tcp.whenComplete { result in
+        lifetime.gate.withLock { dials[attempt.id] = tcp }
+        tcp.whenComplete { [self] result in
+            _ = lifetime.gate.withLock { dials.removeValue(forKey: attempt.id) }
             switch result {
                 case .success(let channel):
                     if !attempt.tcp.complete(.success(channel)) { channel.close(promise: nil) }

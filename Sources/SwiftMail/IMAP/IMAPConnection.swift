@@ -32,6 +32,10 @@ final class IMAPConnection: @unchecked Sendable {
     // All session snapshots and transport publication use the lifetime gate.
     var transport: TransportContext?
     var bootstrapAttempts: [UUID: BootstrapAttempt] = [:]
+    /// Dials NIO has not finished. An abort settles the attempt at once, but the dial
+    /// still reports to the event loop, for example when its host lookup returns.
+    var dials: [UUID: EventLoopFuture<Channel>] = [:]
+    var pendingDials: [EventLoopFuture<Channel>] { lifetime.gate.withLock { Array(dials.values) } }
     var closingTransports: [UUID: TransportContext] = [:]
     var stagingBuffer = UntaggedResponseBuffer()
     var stagingCapabilities: Set<NIOIMAPCore.Capability> = []
