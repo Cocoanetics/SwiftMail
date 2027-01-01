@@ -1,5 +1,6 @@
 #if os(macOS)
 import Foundation
+import NIO
 import Testing
 @testable import SwiftMail
 
@@ -229,6 +230,83 @@ extension IMAPIdleGroupLifecycleTests {
             #expect(!commandsAtAbort.contains { $0.hasSuffix("IDLE") })
             #expect(fixture.testServer.idleCommandCount == 0)
             #expect(fixture.testServer.acceptedConnectionCount == 2)
+        }
+    }
+
+    /// A dial or the bootstrap worker still uses the session's event loop after the
+    /// caller was settled. The caller does not wait for either; the group does.
+    @Test(arguments: ["dial", "write:SelectMailboxCommand"], [false, true])
+    func stoppingDuringDedicatedBootstrapKeepsTheGroupInUse(stage: String, viaDisconnect: Bool) async throws {
+        let gate = HoldGate(stage)
+        defer { gate.release.signal() }
+        try await ManagedSessionFixture.run { fixture in
+            let server = fixture.server
+            if stage == "dial" {
+                await server.setManagedConnectionCreatedForTesting { connection in
+                    connection.bootstrapOverrideForTesting = { [group = connection.group] _ in
+                        let dial = group.next().makePromise(of: Channel.self)
+                        Task {
+                            await gate.visit("dial")
+                            dial.fail(IMAPConcurrencyTestError.expected)
+                        }
+                        return dial.futureResult
+                    }
+                }
+            } else {
+                await fixture.holdFirstManagedConnection(at: gate)
+            }
+            let idle = Task { try await server.idle(on: "INBOX", configuration: ManagedSessionFixture.fastIdle) }
+            await gate.entered.wait()
+            let session = try #require(await server.idleConnections.values.first?.session)
+
+            if viaDisconnect {
+                try await authenticationResult(Task { try await server.disconnect() })
+                await #expect(throws: IMAPAbortReason.connectionAborted) { try await authenticationResult(idle) }
+            } else {
+                idle.cancel()
+                await #expect(throws: CancellationError.self) { try await authenticationResult(idle) }
+            }
+            let release = try #require(session.pendingGroupReleaseForTesting)
+            let loop = session.idleGroup.next()
+            try await authenticationResult(Task { try await loop.submit {}.get() })
+
+            gate.release.signal()
+            try await authenticationResult(Task { await release.value })
+            #expect(fixture.testServer.idleCommandCount == 0)
+        }
+    }
+
+    /// The connect timeout ends the dial for the caller while the host lookup is still
+    /// running. The group waits for the lookup, which reports to its event loop.
+    @Test(arguments: [false, true])
+    func connectTimeoutDuringHostLookupKeepsTheGroupInUse(cancelled: Bool) async throws {
+        try await ManagedSessionFixture.run { fixture in
+            let server = fixture.server
+            let lookup = HeldResolver()
+            defer { lookup.finish() }
+            await server.setManagedConnectionCreatedForTesting { connection in
+                connection.connectTimeout = .seconds(1)
+                connection.resolverForTesting = lookup
+            }
+            let idle = Task { try await server.idle(on: "INBOX", configuration: ManagedSessionFixture.fastIdle) }
+            await lookup.entered.wait()
+            let session = try #require(await server.idleConnections.values.first?.session)
+            let loop = session.idleGroup.next()
+            let afterTimeout = loop.scheduleTask(in: .milliseconds(1500)) {}
+
+            if cancelled {
+                idle.cancel()
+                await #expect(throws: CancellationError.self) { try await authenticationResult(idle) }
+            } else {
+                await #expect(throws: ChannelError.connectTimeout(.seconds(1))) { try await authenticationResult(idle) }
+            }
+            // Shutting the group down would cancel this.
+            try await authenticationResult(Task { try await afterTimeout.futureResult.get() })
+            let release = try #require(session.pendingGroupReleaseForTesting)
+
+            lookup.finish()
+            try await authenticationResult(Task { await release.value })
+            #expect(fixture.testServer.acceptedConnectionCount == 1)
         }
     }
 

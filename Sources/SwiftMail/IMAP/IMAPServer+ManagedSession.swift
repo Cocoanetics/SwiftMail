@@ -154,6 +154,9 @@ final class IMAPDedicatedIdleSession: @unchecked Sendable {
     // Access only under the connection lifetime gate.
     private var stopped = false
     private var cycleTask: Task<Void, Never>?
+    /// Set while bootstrap may still use the event loop, even after its caller returned.
+    private var bootstrapWorker: Task<Void, Never>?
+    private var pendingGroupRelease: Task<Void, Never>?
 
     init(connection: IMAPConnection, idleGroup: EventLoopGroup, generation: ConnectionGeneration) {
         self.connection = connection
@@ -185,13 +188,22 @@ final class IMAPDedicatedIdleSession: @unchecked Sendable {
     /// transport step never returns.
     func bootstrap(_ body: @escaping @Sendable () async throws -> Void) async throws {
         let (_, result) = connection.lifetime.registerOperation(of: Void.self, parent: token)
-        let worker = Task.detached { [self] in
-            do {
-                try await withAuthority { try await body() }
-                result.complete(.success(()))
-            } catch {
-                result.complete(.failure(error))
+        // The worker clears itself under the gate, so it cannot do so before it is recorded.
+        let worker = try connection.lifetime.gate.withLock { () throws -> Task<Void, Never> in
+            guard !stopped else { throw IMAPAbortReason.connectionAborted }
+            let worker = Task.detached { [self] in
+                let outcome: Result<Void, Error>
+                do {
+                    try await withAuthority { try await body() }
+                    outcome = .success(())
+                } catch {
+                    outcome = .failure(error)
+                }
+                connection.lifetime.gate.withLock { bootstrapWorker = nil }
+                result.complete(outcome)
             }
+            bootstrapWorker = worker
+            return worker
         }
         result.addCleanup { worker.cancel() }
         try await withTaskCancellationHandler {
@@ -229,10 +241,27 @@ final class IMAPDedicatedIdleSession: @unchecked Sendable {
     }
 
     /// Waits for the runner, which can no longer act, then releases the group.
+    /// A bootstrap worker or a dial may still use the group's event loop, and may be
+    /// held by a step that never returns, so the group waits for them and the caller
+    /// does not.
     func finishTeardown() async {
-        let task = connection.lifetime.gate.withLock { cycleTask }
-        await task?.value
-        try? await idleGroup.shutdownGracefully()
+        let (runner, worker) = connection.lifetime.gate.withLock { (cycleTask, bootstrapWorker) }
+        await runner?.value
+        guard worker != nil || !connection.pendingDials.isEmpty else {
+            try? await idleGroup.shutdownGracefully()
+            return
+        }
+        let release = Task.detached { [connection, idleGroup] in
+            await worker?.value
+            for dial in connection.pendingDials { _ = try? await dial.get() }
+            try? await idleGroup.shutdownGracefully()
+        }
+        connection.lifetime.gate.withLock { pendingGroupRelease = release }
+    }
+
+    /// The group's release when teardown left it waiting for a worker or a dial.
+    var pendingGroupReleaseForTesting: Task<Void, Never>? {
+        connection.lifetime.gate.withLock { pendingGroupRelease }
     }
 
     func teardown() async {
