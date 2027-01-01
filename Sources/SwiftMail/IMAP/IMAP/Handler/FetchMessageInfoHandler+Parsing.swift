@@ -29,15 +29,10 @@ extension FetchMessageInfoHandler {
     /// parsing is used so corrupted dates surface as `nil` rather than silently
     /// rolling over into a different valid timestamp.
     static func parseEnvelopeDate(_ dateString: String) -> Date? {
-        // Strip trailing parenthetical comments such as " (UTC)". The regular
-        // expression only runs when there can be one to strip.
-        var cleaned = dateString
-        if dateString.last(where: { !$0.isWhitespace }) == ")" {
-            cleaned = dateString.replacingOccurrences(
-                of: "\\s*\\([^)]+\\)\\s*$",
-                with: "",
-                options: .regularExpression
-            )
+        var cleaned = withoutTrailingComment(dateString)
+        // A date has no combining marks.
+        guard cleaned.unicodeScalars.allSatisfy({ $0.properties.canonicalCombiningClass == .notReordered }) else {
+            return nil
         }
         // Substitute named US time zones with their numeric offsets so `Z` can parse them.
         cleaned = normalizeNamedTimeZones(in: cleaned)
@@ -54,6 +49,20 @@ extension FetchMessageInfoHandler {
             return envelopeDateFormatters.date(from: normalized)
         }
         return nil
+    }
+
+    /// `string` without a parenthetical comment at its end, such as ` (UTC)`, and the white space around it.
+    static func withoutTrailingComment(_ string: String) -> String {
+        let scalars = string.unicodeScalars
+        guard let close = scalars.lastIndex(where: { !$0.properties.isWhitespace }), scalars[close] == ")" else {
+            return string
+        }
+        let start = scalars[..<close].lastIndex(of: ")").map(scalars.index(after:)) ?? scalars.startIndex
+        guard let open = scalars[start..<close].firstIndex(of: "("), scalars.index(after: open) < close else {
+            return string
+        }
+        guard let end = scalars[..<open].lastIndex(where: { !$0.properties.isWhitespace }) else { return "" }
+        return String(scalars[...end])
     }
 
     private static let envelopeDateFormatters = EnvelopeDateFormatters(formats: [
@@ -124,10 +133,11 @@ extension FetchMessageInfoHandler {
     /// so DateFormatter's `Z` token can parse it. Returns the input unchanged if the trailing
     /// token isn't a recognised abbreviation.
     static func normalizeNamedTimeZones(in input: String) -> String {
-        guard let lastSpaceIndex = input.lastIndex(of: " ") else { return input }
-        let zone = String(input[input.index(after: lastSpaceIndex)...]).uppercased()
+        let scalars = input.unicodeScalars
+        guard let lastSpaceIndex = scalars.lastIndex(of: " ") else { return input }
+        let zone = String(scalars[scalars.index(after: lastSpaceIndex)...]).uppercased()
         guard let offset = namedZoneOffsets[zone] else { return input }
-        return String(input[..<lastSpaceIndex]) + " " + offset
+        return String(scalars[..<lastSpaceIndex]) + " " + offset
     }
 }
 
