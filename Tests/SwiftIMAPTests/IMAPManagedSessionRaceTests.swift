@@ -276,6 +276,40 @@ extension IMAPIdleGroupLifecycleTests {
         }
     }
 
+    /// The connect timeout ends the dial for the caller while the host lookup is still
+    /// running. The group waits for the lookup, which reports to its event loop.
+    @Test(arguments: [false, true])
+    func connectTimeoutDuringHostLookupKeepsTheGroupInUse(cancelled: Bool) async throws {
+        try await ManagedSessionFixture.run { fixture in
+            let server = fixture.server
+            let lookup = HeldResolver()
+            defer { lookup.finish() }
+            await server.setManagedConnectionCreatedForTesting { connection in
+                connection.connectTimeout = .seconds(1)
+                connection.resolverForTesting = lookup
+            }
+            let idle = Task { try await server.idle(on: "INBOX", configuration: ManagedSessionFixture.fastIdle) }
+            await lookup.entered.wait()
+            let session = try #require(await server.idleConnections.values.first?.session)
+            let loop = session.idleGroup.next()
+            let afterTimeout = loop.scheduleTask(in: .milliseconds(1500)) {}
+
+            if cancelled {
+                idle.cancel()
+                await #expect(throws: CancellationError.self) { try await authenticationResult(idle) }
+            } else {
+                await #expect(throws: ChannelError.connectTimeout(.seconds(1))) { try await authenticationResult(idle) }
+            }
+            // Shutting the group down would cancel this.
+            try await authenticationResult(Task { try await afterTimeout.futureResult.get() })
+            let release = try #require(session.pendingGroupReleaseForTesting)
+
+            lookup.finish()
+            try await authenticationResult(Task { await release.value })
+            #expect(fixture.testServer.acceptedConnectionCount == 1)
+        }
+    }
+
     /// The IDLE socket (2) closes; recovery dials 3 and is held there. Stopping the
     /// session — terminally or with `done()` — does not wait for the held step and
     /// allows no later dial, authentication, SELECT or IDLE.

@@ -1,5 +1,6 @@
 #if os(macOS)
 import Foundation
+import NIO
 import Testing
 @testable import SwiftMail
 
@@ -120,6 +121,38 @@ struct ManagedSessionFixture {
 
     static func heldOccurrence(_ stage: String) -> Int {
         ["greeting": 0, "auth": 2, "select": 5][stage] ?? 0
+    }
+}
+
+/// A host lookup that, like `getaddrinfo`, cannot be cancelled. `finish()` reports the
+/// loopback address from outside the event loop.
+final class HeldResolver: Resolver, @unchecked Sendable {
+    let entered = IMAPTestSignal()
+    private let lock = NSLock()
+    private var held: [(EventLoopPromise<[SocketAddress]>, [SocketAddress])] = []
+    private let loop = MultiThreadedEventLoopGroup.singleton.next()
+
+    func initiateAQuery(host: String, port: Int) -> EventLoopFuture<[SocketAddress]> {
+        defer { entered.signal() }
+        return hold((try? SocketAddress(ipAddress: "127.0.0.1", port: port)).map { [$0] } ?? [])
+    }
+
+    func initiateAAAAQuery(host: String, port: Int) -> EventLoopFuture<[SocketAddress]> { hold([]) }
+
+    func cancelQueries() {}
+
+    func finish() {
+        let queries = lock.withLock {
+            defer { held = [] }
+            return held
+        }
+        for (promise, addresses) in queries { promise.succeed(addresses) }
+    }
+
+    private func hold(_ addresses: [SocketAddress]) -> EventLoopFuture<[SocketAddress]> {
+        let promise = loop.makePromise(of: [SocketAddress].self)
+        lock.withLock { held.append((promise, addresses)) }
+        return promise.futureResult
     }
 }
 

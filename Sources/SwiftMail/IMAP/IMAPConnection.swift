@@ -32,8 +32,8 @@ final class IMAPConnection: @unchecked Sendable {
     // All session snapshots and transport publication use the lifetime gate.
     var transport: TransportContext?
     var bootstrapAttempts: [UUID: BootstrapAttempt] = [:]
-    /// Dials NIO has not finished. An abort settles the attempt at once, but the dial
-    /// still reports to the event loop, for example when its host lookup returns.
+    /// Dials NIO has not finished. An abort or the connect timeout settles the attempt at
+    /// once, but the dial still reports to the event loop when its host lookup returns.
     var dials: [UUID: EventLoopFuture<Channel>] = [:]
     var pendingDials: [EventLoopFuture<Channel>] { lifetime.gate.withLock { Array(dials.values) } }
     var closingTransports: [UUID: TransportContext] = [:]
@@ -68,6 +68,8 @@ final class IMAPConnection: @unchecked Sendable {
     var responseBuffer: UntaggedResponseBuffer {
         lifetime.gate.withLock { transport?.responseBuffer ?? stagingBuffer }
     }
+    var connectTimeout: TimeAmount = .seconds(10)
+    var resolverForTesting: (Resolver & Sendable)?
     var bootstrapOverrideForTesting: ((@escaping (Channel) -> EventLoopFuture<Void>) -> EventLoopFuture<Channel>)?
     var lifecycleCheckpointForTesting: ((String) async -> Void)?
     var beforeTransportCloseForTesting: ((TransportContext) async -> Void)?

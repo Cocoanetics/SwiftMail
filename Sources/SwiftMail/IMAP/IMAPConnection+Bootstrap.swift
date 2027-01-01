@@ -51,10 +51,17 @@ extension IMAPConnection {
                 .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
                 .channelOption(ChannelOptions.tcpOption(.tcp_nodelay), value: 1)
                 .channelInitializer(initializer)
+                .resolver(resolverForTesting)
+                // NIO's own timeout would end the dial while its host lookup is still running.
+                .connectTimeout(.hours(24))
                 .connect(host: host, port: port)
         }
         lifetime.gate.withLock { dials[attempt.id] = tcp }
+        let timeout = tcp.eventLoop.scheduleTask(in: connectTimeout) { [connectTimeout] in
+            _ = attempt.tcp.complete(.failure(ChannelError.connectTimeout(connectTimeout)))
+        }
         tcp.whenComplete { [self] result in
+            timeout.cancel()
             _ = lifetime.gate.withLock { dials.removeValue(forKey: attempt.id) }
             switch result {
                 case .success(let channel):
@@ -103,7 +110,9 @@ extension IMAPConnection {
         do {
             try lifetime.gate.withLock {
                 try lifetime.validateLocked(attempt.token)
-                guard bootstrapAttempts[attempt.id] === attempt else { throw IMAPAbortReason.connectionAborted }
+                guard bootstrapAttempts[attempt.id] === attempt, attempt.tcp.isPendingLocked else {
+                    throw IMAPAbortReason.connectionAborted
+                }
                 attempt.candidates.append(context)
             }
         } catch {
